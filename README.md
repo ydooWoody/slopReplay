@@ -1,4 +1,4 @@
-# slopReplay++ 1.2
+# slopReplay++ 1.2.1
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -24,7 +24,7 @@ The `.op` is also a ZIP archive. Open a separate copy with 7-Zip, or rename a co
 .\replay-inputs\Start-ReplayInputs.ps1
 ```
 
-The helper runs in the background. Run it again after restarting Windows. If you are upgrading with an older helper running, close its `ReplayInputs.exe` processes in Task Manager before launching this version. Add `-Game TM2` or `-Game Turbo` to start it for one game.
+The helper runs in the background. Run it again after restarting Windows. When you upgrade, the launcher replaces an older Turbo converter automatically. Add `-Game TM2` or `-Game Turbo` to start it for one game.
 
 ## Review a run
 
