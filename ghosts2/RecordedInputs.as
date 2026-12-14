@@ -300,6 +300,11 @@ Json::Value@ RecordedSampleAt(Json::Value@ run, int timeMs) {
 }
 
 Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs) {
+    uint index;
+    return RecordedEntryAt(events, timeMs, index);
+}
+
+Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs, uint &out index) {
     if (events is null || events.GetType() != Json::Type::Array) return null;
     uint low = 0, high = events.Length;
     while (low < high) {
@@ -307,7 +312,9 @@ Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs) {
         if (int(events[middle]["timeMs"]) <= timeMs) low = middle + 1;
         else high = middle;
     }
-    return low == 0 ? null : events[low - 1];
+    if (low == 0) return null;
+    index = low - 1;
+    return events[index];
 }
 
 float RecordedSteering(Json::Value@ run, Json::Value@ sample) {

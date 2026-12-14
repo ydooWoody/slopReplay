@@ -3,7 +3,7 @@ class DrivingHudSample {
     float steer, throttle, brake;
     float speed = -1, rpm;
     uint gear;
-    bool gearEstimated;
+    float gearConfidence = -1.0f;
     uint effects;
     int spikes = -1;
     bool hasInputs;
@@ -61,7 +61,9 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         hud.source = "Recorded inputs";
         uint second = uint(time) / 1000;
         if (second < run["spikes"].Length) hud.spikes = int(run["spikes"][second]);
-        auto vehicle = run.HasKey("vehicle") ? RecordedEntryAt(run["vehicle"], time) : null;
+        auto telemetry = run.HasKey("vehicle") ? run["vehicle"] : null;
+        uint vehicleIndex;
+        auto vehicle = RecordedEntryAt(telemetry, time, vehicleIndex);
         if (vehicle !is null && time - int(vehicle["timeMs"]) <= 250) {
             hud.speed = float(vehicle["speed"]);
             hud.rpm = float(vehicle["rpm"]);
@@ -69,7 +71,17 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
                 int estimate = int(vehicle["estimatedGear"]);
                 if (estimate > 0 && estimate <= 12) {
                     hud.gear = uint(estimate);
-                    hud.gearEstimated = true;
+                    // Older decodes carried only the estimate. Give them a conservative fixed tint.
+                    float confidence = vehicle.HasKey("gearConfidence") ? float(vehicle["gearConfidence"]) : 50.0f;
+                    if (vehicleIndex + 1 < telemetry.Length) {
+                        auto next = telemetry[vehicleIndex + 1];
+                        int sampleTime = int(vehicle["timeMs"]);
+                        int gap = int(next["timeMs"]) - sampleTime;
+                        if (gap > 0 && gap <= 150 && next.HasKey("estimatedGear") && int(next["estimatedGear"]) == estimate
+                            && next.HasKey("gearConfidence"))
+                            confidence = Math::Lerp(confidence, float(next["gearConfidence"]), float(time - sampleTime) / float(gap));
+                    }
+                    hud.gearConfidence = Math::Clamp(confidence / 100.0f, 0.0f, 1.0f);
                 }
             }
             if (S_DrivingHudEffects && vehicle.HasKey("turbo") && bool(vehicle["turbo"]))
@@ -94,7 +106,7 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             if (gear > 1 && gear <= 12) ghost.gearTelemetryHasShifted = true;
             if (ghost.gearTelemetryHasShifted && gear > 0 && gear <= 12) {
                 hud.gear = gear;
-                hud.gearEstimated = false;
+                hud.gearConfidence = -1.0f;
             }
 #endif
         } catch {}
@@ -190,9 +202,10 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     }
     if (gear) {
         bool gearKnown = hud.gear > 0 && hud.gear <= 12;
-        string gearLabel = gearKnown ? (hud.gearEstimated ? "~G" : "G") + hud.gear : "G–";
-        draw.AddText(pos + vec2(column, rowY + 3) * scale, gearKnown && !hud.gearEstimated ? HudText : HudMuted,
-            gearLabel, null, 20 * scale);
+        vec4 color = gearKnown ? HudText : HudMuted;
+        if (gearKnown && hud.gearConfidence >= 0.0f)
+            color = Math::Lerp(vec4(0.98f, 0.66f, 0.34f, 1.0f), vec4(0.56f, 0.94f, 0.83f, 1.0f), hud.gearConfidence);
+        draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
     }
     if (rpm) draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
