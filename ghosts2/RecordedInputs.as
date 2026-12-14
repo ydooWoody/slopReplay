@@ -18,8 +18,8 @@ bool ValidRecordedMapUid(const string &in uid) {
     return true;
 }
 
-string QueueSavedReplayFile(const string &in path) {
-    string uid = CurrentMapUid();
+string QueueSavedReplayFile(const string &in path, const string &in replayUid = "") {
+    string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
     if (!ValidRecordedMapUid(uid)) return "";
     try {
         string token = "saved-" + Crypto::MD5(path + "|" + IO::FileModifiedTime(path));
@@ -37,9 +37,10 @@ string QueueSavedReplayFile(const string &in path) {
     return "";
 }
 
-void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token) {
+void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token, const string &in replayUid = "") {
     if (token.Length == 0) return;
-    string cache = IO::FromStorageFolder("leaderboard-inputs/" + CurrentMapUid() + "/" + token + ".json");
+    string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
+    string cache = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
     if (ghost.recordedLeaderboardPath == cache) return;
     @ghost.recordedLeaderboardRuns = null;
     ghost.recordedLeaderboardNextCheck = 0;
@@ -47,7 +48,7 @@ void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token) {
 }
 
 #if TURBO
-string TurboSavedReplayUrl(const string &in token) {
+string TurboSavedReplayUrl(const string &in token, const string &in replayUid = "") {
     string manifest = IO::FromStorageFolder("turbo-saved-replays.json");
     if (!IO::FileExists(manifest)) return "";
     try {
@@ -61,7 +62,8 @@ string TurboSavedReplayUrl(const string &in token) {
         for (uint i = 0; i < parts[0].Length; i++) {
             if (parts[0][i] < 48 || parts[0][i] > 57) return "";
         }
-        return ":Url:" + address + CurrentMapUid() + "/" + token + ".Ghost.Gbx";
+        string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
+        return ":Url:" + address + uid + "/" + token + ".Ghost.Gbx";
     } catch {
         return "";
     }

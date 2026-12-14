@@ -209,11 +209,12 @@ void Load_ReplayFileCoro(const string &in request) {
     LoadEnd();
 }
 
-void LoadReplayInner(const string &in path, bool reviewSaved) {
+void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "") {
     if (!LoadStillWanted()) return;
     if (reviewSaved) {
         auto header = SavedReplays_ReadHeader(path);
-        if (header is null || header.mapUid != g_loadForMapUid) {
+        string expectedUid = replayUid.Length > 0 ? replayUid : g_loadForMapUid;
+        if (header is null || header.mapUid != expectedUid) {
             SetStatus("This replay is unavailable or belongs to a different map. Refresh the list.", true, true);
             return;
         }
@@ -226,12 +227,12 @@ void LoadReplayInner(const string &in path, bool reviewSaved) {
     string target = path;
     string savedToken;
     if (reviewSaved) {
-        savedToken = QueueSavedReplayFile(path);
+        savedToken = QueueSavedReplayFile(path, replayUid);
         if (savedToken.Length == 0) {
             SetStatus("Could not read " + BaseName(path) + ".", true, true);
             return;
         }
-        target = TurboSavedReplayUrl(savedToken);
+        target = TurboSavedReplayUrl(savedToken, replayUid);
         if (target.Length == 0) {
             SetStatus("Start the bundled ReplayInputs helper for Turbo, then select the replay again.", true, true);
             return;
@@ -267,10 +268,14 @@ void LoadReplayInner(const string &in path, bool reviewSaved) {
         SetStatus("GhostRetrieve returned " + tostring(g.DataState) + " for " + BaseName(path) + ".", true, true);
         return;
     }
+    if (expectedTime > 0 && ScriptGhostTime(g) != expectedTime) {
+        SetStatus("Turbo returned a ghost with a different finish time from the STM replay.", true, true);
+        return;
+    }
     auto tracked = Ghosts_Add(g, path);
     if (tracked !is null) {
         if (reviewSaved) {
-            BindSavedReplayInputs(tracked, savedToken);
+            BindSavedReplayInputs(tracked, savedToken, replayUid);
             SavedReplays_Select(tracked);
         }
         SetStatus("Added " + BaseName(path) + ".", true);

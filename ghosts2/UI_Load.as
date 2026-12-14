@@ -17,7 +17,12 @@ void DrawLoadTab() {
 
     // Medal ghosts (Nadeo campaign maps; TMX maps have none - failures notify via SetStatus).
     UI::BeginDisabled(rules is null || g_busy);
+#if TURBO
+    if (UI::Button("RTM")) Load_Medal(4);
+    AddSimpleTooltip("Load the Regular Trackmaster ghost.");
+#else
     if (UI::Button(Icons::Trophy + " Load author ghost")) Load_Medal(4);
+#endif
     UI::SameLine();
     if (UI::Button("Gold")) Load_Medal(3);
     UI::SameLine();
@@ -26,6 +31,12 @@ void DrawLoadTab() {
     if (UI::Button("Bronze")) Load_Medal(1);
     UI::EndDisabled();
     AddSimpleTooltip("ScoreMgr.Map_GetMultiAsyncLevelRecordGhost(mapUid, \\\"\\\", level 4/3/2/1 = author/gold/silver/bronze)");
+#if TURBO
+    UI::SameLine();
+    UI::BeginDisabled(rules is null);
+    DrawStmReplayButton();
+    UI::EndDisabled();
+#endif
 
     UI::Separator();
     DrawLeaderboardSection(rules);
