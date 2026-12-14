@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.6
+# slopReplay++ 1.3.7
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -50,6 +50,10 @@ The brake indicator shows the reversing pedal when the input display uses live o
 Enable **Driving HUD → Show effect pop-ups** to see Turbo, Freewheeling, and the other car effects supported by each game as they happen. The badges stack above the input panel, or below it when the panel is near the top of the screen. The panel stays in place while badges come and go. The pop-ups use the game's vehicle state while driving and recorded Turbo samples while reviewing a ghost with the updated ReplayInputs helper.
 
 The scrubber can hide during normal driving. Open the Openplanet overlay and move the pointer to the bottom center to show it again.
+
+### Capture live gear for testing
+
+On a supported solo map, open **State → Gear capture (debug)** and select **Arm gear capture**. Restart, drive normally to the finish, and save the replay from the same attempt. The logger starts at GO and samples the game's gear, speed, and RPM up to 50 times a second using the live race clock. It saves a local CSV at the finish. Use **Stop and save** for a partial run or **Copy last CSV path** to find the file. Gear capture is off until armed and ends after one attempt.
 
 ## Credits
 

@@ -23,6 +23,7 @@ void Main() {
 void Update(float dt) {
 #if MP4 || TURBO
     CountdownReview_Update();
+    GearCapture_Update();
 #endif
     Ghosts_Update();
     GhostNames_Update();
@@ -48,6 +49,7 @@ void Cleanup() {
     // started here would run on after the module holding its callback is gone.
     Spectate_StopForUnload();
 #if MP4 || TURBO
+    GearCapture_Stop("Plugin unloaded.");
     CountdownReview_End(true, true);
 #endif
     Ghosts_ForgetAll();
@@ -105,6 +107,10 @@ void RenderInterface() {
 }
 
 void DrawStateTab() {
+#if MP4 || TURBO
+    GearCapture_Draw();
+    UI::Separator();
+#endif
     auto app = App();
     UI::Text("PlaygroundScript: " + TypeName(app.PlaygroundScript));
     UI::Text("CurrentPlayground: " + TypeName(app.CurrentPlayground));
