@@ -15,8 +15,6 @@ bool g_savedFoundFolder = false;
 uint g_savedScanned = 0;
 uint g_savedTotal = 0;
 uint g_savedMapMatches = 0;
-PluginGhost@ g_savedFollow;
-string g_savedFollowMap;
 
 string SavedReplays_Folder() {
     if (S_ReplaysFolder.Length > 0) return NormalizeDir(S_ReplaysFolder);
@@ -130,23 +128,6 @@ void SavedReplays_Refresh() {
     if (g_savedScanning) return;
     g_savedScanning = true;
     startnew(CoroutineFunc(SavedReplays_Scan));
-}
-
-void SavedReplays_Select(PluginGhost@ ghost) {
-    if (ghost is null) return;
-    if (g_specActive && g_specInstId != ghost.instId) Spectate_Stop();
-    Scrubber_Open(ghost);
-    @g_savedFollow = ghost;
-    g_savedFollowMap = CurrentMapUid();
-}
-
-void SavedReplays_UpdateFollow() {
-    if (g_savedFollow is null) return;
-    if (CurrentMapUid() == g_savedFollowMap && g_scrubGhost is g_savedFollow && g_savedFollow.inRace) {
-        if (!CamTarget_GhostHasVis(g_savedFollow) || InGameMenuOpen()) return;
-        Spectate_Start(g_savedFollow.instId);
-    }
-    @g_savedFollow = null;
 }
 
 void DrawSavedReplaysTab() {

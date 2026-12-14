@@ -17,9 +17,16 @@ class LbEntry {
 array<LbEntry@> g_lbEntries;
 string g_lbMapUid = "";
 string g_lbZone = "";
+#if MP4
+const array<string> LbVehicles = {"CanyonCar", "StadiumCar", "ValleyCar", "LagoonCar", "TrafficCar",
+    "DesertCar", "SnowCar", "RallyCar", "IslandCar", "BayCar", "CoastCar"};
+string g_lbVehicleContext = "";
+string g_lbFetchedContext = "";
+#endif
 uint g_lbOffset = 0;
 bool g_lbBusy = false;
 string g_lbStatus = "";
+string g_lbForMapUid = "";
 // Automatic fetch for a new map, from the Load tab. Right after a map load the game answers
 // "Unable to update leaderboard" for a good ten seconds (measured on A03: fetches at +0 / +4 / +8 s all
 // failed, one at ~+16 s succeeded), so this retries over about half a minute before giving up; the Fetch
@@ -48,6 +55,10 @@ void Lb_OnMapChanged() {
     g_lbStatus = "";
     g_lbAutoTries = 0;
     g_lbAutoNextAt = 0;
+#if MP4
+    g_lbVehicleContext = "";
+    g_lbFetchedContext = "";
+#endif
 }
 
 #if TURBO
@@ -88,22 +99,45 @@ string Lb_ScoreContext(CGameDataFileManagerScript@ files, const string &in uid) 
     }
     return match is null ? "" : match.ScoreContext;
 }
+
+#if MP4
+bool Lb_IsMultiVehicle(const string &in context) {
+    if (LbVehicles.Find(context) >= 0 || (context.EndsWith("2")
+        && LbVehicles.Find(context.SubStr(0, context.Length - 1)) >= 0)) return true;
+    auto app = App();
+    if (app is null || app.ManiaPlanetScriptAPI is null || app.ManiaPlanetScriptAPI.LoadedTitle is null) return false;
+    string title = app.ManiaPlanetScriptAPI.LoadedTitle.TitleId.ToLower();
+    return title.Contains("envimix") || title.Contains("challenge");
+}
+
+void Lb_SelectVehicle(const string &in context) {
+    if (g_lbVehicleContext == context || g_lbBusy || g_busy) return;
+    g_lbVehicleContext = context;
+    g_lbEntries.RemoveRange(0, g_lbEntries.Length);
+    g_lbMapUid = "";
+    g_lbOffset = 0;
+    g_lbStatus = "";
+    g_lbAutoTries = 0;
+    g_lbAutoNextAt = 0;
+    Lb_Fetch(0);
+}
+#endif
 #endif
 
 void Lb_Fetch(uint offset) {
     if (g_lbBusy) return;
+    g_lbBusy = true;
+    g_lbForMapUid = CurrentMapUid();
     startnew(CoroutineFuncUserdataString(Lb_FetchCoro), "" + offset);
 }
 
 // The fetch is single-flight on its own flag, separate from the load path's g_busy, so it carries its own
 // map token: a leaderboard for the previous track is worse than none.
-string g_lbForMapUid = "";
 bool LbFetchStillWanted() { return g_lbForMapUid.Length > 0 && CurrentMapUid() == g_lbForMapUid; }
 
 void Lb_FetchCoro(const string &in offsetStr) {
-    g_lbBusy = true;
-    g_lbForMapUid = CurrentMapUid();
-    LbFetchInner(Text::ParseUInt(offsetStr));
+    try { LbFetchInner(Text::ParseUInt(offsetStr)); }
+    catch { g_lbStatus = "Could not read the leaderboard response."; }
     g_lbBusy = false;
     g_lbForMapUid = "";
 }
@@ -159,12 +193,21 @@ void LbFetchInner(uint offset) {
     if (uid.Length == 0) { g_lbStatus = "No map loaded."; return; }
     string zone = Lb_Zone();
     string context = Lb_ScoreContext(rules.DataFileMgr, uid);
+#if MP4
+    if (g_lbVehicleContext.Length > 0) context = g_lbVehicleContext;
+#endif
     uint count = Math::Clamp(S_LeaderboardCount, 1, 100);
     g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
     auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), offset, count);
     if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
-    while (task.IsProcessing && LbFetchStillWanted()) yield();
-    if (!LbFetchStillWanted()) { g_lbStatus = "Abandoned: you left the map."; return; }
+    uint deadline = Time::Now + 20000;
+    while (task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
+    if (!LbFetchStillWanted() || task.IsProcessing) {
+        if (task.IsProcessing) task.Cancel();
+        rules.ScoreMgr.TaskResult_Release(task.Id);
+        g_lbStatus = LbFetchStillWanted() ? "Leaderboard request timed out." : "Abandoned: you left the map.";
+        return;
+    }
     if (task.HasSucceeded) {
         g_lbEntries.RemoveRange(0, g_lbEntries.Length);
         for (uint i = 0; i < task.LeaderBoardInfo.Length; i++) {
@@ -183,6 +226,9 @@ void LbFetchInner(uint offset) {
         g_lbMapUid = uid;
         g_lbZone = zone;
         g_lbOffset = offset;
+#if MP4
+        g_lbFetchedContext = context;
+#endif
         g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s) from #" + (offset + 1);
         if (context.Length > 0) g_lbStatus += " · " + context;
     } else {
@@ -246,16 +292,17 @@ LbEntry@ Lb_FindByRank(uint rank) {
 
 // Download the entry's ghost and add it to the race.
 bool Lb_Load(uint rank) {
-    if (g_busy) return false;
+    if (g_busy || g_lbBusy || g_lbMapUid != CurrentMapUid()) return false;
     auto e = Lb_FindByRank(rank);
     if (e is null || e.url.Length == 0) return false;
+    LoadBegin();
     startnew(CoroutineFuncUserdataString(Lb_LoadCoro), "" + rank);
     return true;
 }
 
 void Lb_LoadCoro(const string &in rankStr) {
-    LoadBegin();
-    LbLoadInner(Text::ParseUInt(rankStr));
+    try { LbLoadInner(Text::ParseUInt(rankStr)); }
+    catch { SetStatus("Could not open the leaderboard ghost.", true, true); }
     LoadEnd();
 }
 
@@ -293,7 +340,11 @@ void LbLoadInner(uint rank) {
     if (!LoadStillWanted()) { g_lbStatus = "Abandoned: you left the map."; return; }
     PluginGhost@ added;
     if (task.HasSucceeded && task.Ghost !is null) {
-        @added = Ghosts_Add(task.Ghost, "LB " + label);
+        string source = "LB " + label;
+#if MP4
+        if (g_lbFetchedContext.Length > 0) source += " (" + g_lbFetchedContext + ")";
+#endif
+        @added = Ghosts_Add(task.Ghost, source);
         if (added !is null) SetStatus("Added leaderboard ghost " + label + " (" + FormatTime(e.score) + ").", true);
         else SetStatus("RaceGhost_Add rejected the ghost " + label + AddRejectedWhy(), true, true);
     } else if (task.HasSucceeded) {

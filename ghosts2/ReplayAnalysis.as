@@ -95,7 +95,7 @@ void Analysis_DrawCompare(PluginGhost@ ghost) {
             auto other = members[i];
             if (other is ghost || Ghosts_SameReplay(ghost, other) || !Lock_IsMember(other)
                 || other.raceTime == 0 || other.raceTime == 0xffffffff) continue;
-            if (UI::Selectable(other.DisplayName() + "  " + FormatTime(other.raceTime) + "##compare" + i,
+            if (UI::Selectable(other.DisplayName() + "\\$z  " + FormatTime(other.raceTime) + "##compare" + i,
                 other is analysisReference)) @analysisReference = other;
         }
         UI::EndCombo();
@@ -128,7 +128,7 @@ void Analysis_DrawCompare(PluginGhost@ ghost) {
 void Analysis_DrawInputSnapshot(PluginGhost@ ghost) {
     int timeMs = RecordedInputTime(ghost);
     if (timeMs < 0 || uint(timeMs) > ghost.raceTime) return;
-    UI::Text(ghost.DisplayName() + "    " + FormatTime(uint(timeMs)));
+    UI::Text(ghost.DisplayName() + "\\$z    " + FormatTime(uint(timeMs)));
     auto run = FindRecordedInputRun(ghost);
     auto input = run is null ? null : RecordedSampleAt(run, timeMs);
     if (input is null) {

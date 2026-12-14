@@ -110,14 +110,19 @@ void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
         if (g is null || g.instId == 0) continue;
         any = true;
         bool cur = g_specActive && g_specInstId == g.instId;
+        bool queued = g_specQueued is g;
         bool live = CamTarget_GhostHasVis(g);
-        string label = (live ? "" : "\\$666") + g.DisplayName() + "  \\$888" + FormatTime(g.raceTime);
-        if (g is g_scrubGhost) label += "  (timeline)";
+        string label = (live ? "" : "\\$666") + g.DisplayName() + "\\$z  \\$888" + FormatTime(g.raceTime);
+        if (queued) label += "  (queued)";
+        else if (g is g_scrubGhost) label += "  (timeline)";
         label += "##spec" + g.instId;
-        if (UI::MenuItem(label, "", cur)) {
-            if (cur) Spectate_Stop(); else Spectate_Start(g.instId);
+        if (UI::MenuItem(label, "", cur || queued)) {
+            if (cur) Spectate_Stop();
+            else if (queued) @g_specQueued = null;
+            else Spectate_Start(g.instId);
         }
-        if (!live) AddSimpleTooltip("No playback right now (not started or finished)");
+        if (queued) AddSimpleTooltip("Cancel queued follow");
+        else if (!live) AddSimpleTooltip(Race_RunStarted() ? "No playback right now (seek it back or restart)" : "Follow automatically when the run starts");
     }
 }
 
@@ -154,7 +159,7 @@ void DrawScrubberWindow() {
     if (!UI::Begin("slopReplay++ scrubber##g2-scrubber", flags)) { UI::End(); return; }
 
     string position = t < 0 ? "Waiting for race start" : FormatTime(uint(displayTime));
-    UI::Text(pg.DisplayName() + "  |  " + position + (knownFinish ? " / " + FormatTime(pg.raceTime) : ""));
+    UI::Text(pg.DisplayName() + "\\$z  |  " + position + (knownFinish ? " / " + FormatTime(pg.raceTime) : ""));
     UI::SameLine(w - 44);
     if (UI::Button(Icons::Times + "##close", vec2(34, 0))) {
         Scrubber_Close();

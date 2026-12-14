@@ -22,7 +22,7 @@ void Main() {
 
 void Update(float dt) {
     Ghosts_Update();
-    SavedReplays_UpdateFollow();
+    Spectate_UpdateQueue();
     AutoLoad_Update();
     TimeCtl_Update(dt);
 #if TURBO
@@ -79,12 +79,19 @@ void RenderInterface() {
     if (g_moveWindow) { g_moveWindow = false; UI::SetNextWindowPos(g_moveWindowTo.x, g_moveWindowTo.y, UI::Cond::Always); }
     if (UI::Begin(MenuTitle, S_ShowWindow)) {
         DrawUpdateBanner();
+        if (g_specQueued !is null) {
+            UI::TextWrapped(Spectate_QueuedHint());
+            if (UI::Button("Cancel follow##queued")) @g_specQueued = null;
+        }
         // MP4 Openplanet: UI::BeginTabBar returns void (not bool as in TM2020)
         UI::BeginTabBar("g2-tabs");
         if (UI::BeginTabItem("Ghosts", TabFlags("ghosts"))) { DrawGhostsTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("Playback", TabFlags("playback"))) { DrawPlaybackTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("Load", TabFlags("load"))) { DrawLoadTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("Saved replays", TabFlags("saved"))) { DrawSavedReplaysTab(); UI::EndTabItem(); }
+#if MP4 || TURBO
+        if (UI::BeginTabItem("ManiaExchange", TabFlags("mx"))) { DrawManiaExchangeTab(); UI::EndTabItem(); }
+#endif
         if (UI::BeginTabItem("State", TabFlags("state"))) { DrawStateTab(); UI::EndTabItem(); }
         UI::EndTabBar();
         if (g_selectTabFrames > 0 && --g_selectTabFrames == 0) g_selectTab = "";

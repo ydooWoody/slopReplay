@@ -3,6 +3,8 @@
 
 bool g_specActive = false;
 uint g_specInstId = 0;
+PluginGhost@ g_specQueued;
+string g_specQueuedMap;
 
 // Saved UI config so "Stop spectating" is reversible.
 bool g_specSaved = false;
@@ -18,8 +20,41 @@ uint g_specPrevTurboCam = 0;
 #endif
 
 
+void Spectate_Queue(PluginGhost@ ghost) {
+    if (ghost is null) return;
+    if (g_specActive && g_specInstId != ghost.instId) Spectate_StopEx(false);
+    Scrubber_Open(ghost);
+    @g_specQueued = ghost;
+    g_specQueuedMap = CurrentMapUid();
+}
+
+void Spectate_UpdateQueue() {
+    if (g_specQueued is null) return;
+    if (CurrentMapUid() != g_specQueuedMap || g_scrubGhost !is g_specQueued || g_specQueued.gaveUp) {
+        @g_specQueued = null;
+        return;
+    }
+    if (!g_specQueued.inRace || !CamTarget_GhostHasVis(g_specQueued) || InGameMenuOpen()
+        || CamTarget_WhyNotReady().Length > 0 || UiAll() is null) return;
+    Spectate_Start(g_specQueued.instId);
+}
+
+string Spectate_QueuedHint() {
+    if (Race_RunStarted()) return "Follow queued for the ghost's next spawn.";
+#if TURBO
+    return "Follow queued. At Insert Coin, press Enter. You can leave the car at spawn.";
+#else
+    return "Follow queued. Choose a campaign target such as Bronze. You can leave the car at spawn.";
+#endif
+}
+
 bool Spectate_Start(uint instId) {
     if (instId == 0) return false;
+    auto pg = Ghosts_FindByInstId(instId);
+    if (S_CameraHook && pg !is null && pg.inRace && !Race_RunStarted() && !CamTarget_GhostHasVis(pg)) {
+        Spectate_Queue(pg);
+        return false;
+    }
     string camWhy = CamTarget_WhyNotReady();
     if (camWhy.Length > 0) {
         g_status = camWhy + ".";
@@ -28,7 +63,6 @@ bool Spectate_Start(uint instId) {
     }
     auto ui = UiAll();
     if (ui is null) return false;
-    auto pg = Ghosts_FindByInstId(instId);
     if (!CamTarget_GhostHasVis(pg)) {
         g_status = pg !is null && TimeCtl_GhostTime(pg) >= 0
             ? "Ghost has finished: seek it back (or respawn) before spectating."
@@ -64,6 +98,7 @@ bool Spectate_Start(uint instId) {
 
     g_specActive = true;
     g_specInstId = instId;
+    @g_specQueued = null;
     // The scrubber follows the ghost you are watching. Spectating and scrubbing are the same intent - "look
     // at this run" - and leaving them pointed at different ghosts meant the strip on screen while you watched
     // one ghost was driving another, or nothing at all. Same effect as the sliders button on the ghost's row,

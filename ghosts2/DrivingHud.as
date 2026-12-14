@@ -76,7 +76,6 @@ const vec4 HudGas(0.38f, 0.88f, 0.69f, 1.0f);
 const vec4 HudBrake(1.0f, 0.36f, 0.46f, 1.0f);
 
 const float HudWidth = 284;
-const float HudHeaderHeight = 72;
 const float HudPadGap = 7;
 const float HudPadWidth = 260;
 const float HudPadHeight = HudPadWidth * 200.0f / 350.0f;
@@ -88,9 +87,11 @@ void DrivingHud_DrawAxis(UI::DrawList@ draw, const vec2 &in base, float reach, f
     draw.AddQuadFilled(top, bottom, tip, tip, HudPadIdle);
     if (amount > 0) {
         draw.AddQuadFilled(top, Math::Lerp(top, tip, amount), Math::Lerp(bottom, tip, amount), bottom, S_DrivingHudActive);
-        string percentage = int(Math::Round(amount * 100.0f)) + "%";
-        float x = reach < 0 ? base.x - (7.0f + percentage.Length * 9.0f) * scale : base.x + 7.0f * scale;
-        draw.AddText(vec2(x, base.y - 9 * scale), S_DrivingHudOutline, percentage, null, 18 * scale);
+        if (S_DrivingHudSteerPercent) {
+            string percentage = int(Math::Round(amount * 100.0f)) + "%";
+            float x = reach < 0 ? base.x - (7.0f + percentage.Length * 9.0f) * scale : base.x + 7.0f * scale;
+            draw.AddText(vec2(x, base.y - 9 * scale), S_DrivingHudOutline, percentage, null, 18 * scale);
+        }
     }
     draw.AddTriangle(top, bottom, tip, S_DrivingHudOutline, 2.25f * scale);
 }
@@ -130,29 +131,38 @@ void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample
     DrivingHud_DrawPedal(draw, pedals + vec2(0, pedalHeight + gap), size, false, Math::Clamp(hud.brake, 0.0f, 1.0f), scale);
 }
 
-void DrivingHud_Draw(DrivingHudSample@ hud, float scale) {
+void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source,
+    bool gear, bool rpm, bool rpmBar, bool pad, float headerHeight, float fullHeight) {
     vec2 pos = UI::GetCursorScreenPos();
     auto draw = UI::GetWindowDrawList();
-    UI::Dummy(vec2(HudWidth, HudHeaderHeight + (hud.hasInputs ? HudPadGap + HudPadHeight : 0.0f)) * scale);
-    draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, HudHeaderHeight * scale), S_DrivingHudBackground, 11 * scale);
-    string source = hud.source;
-    if (hud.spikes >= 0) source += "  /  " + hud.spikes + " spikes/s";
-    draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
+    UI::Dummy(vec2(HudWidth, fullHeight) * scale);
+    if (headerHeight > 0)
+        draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, headerHeight * scale), S_DrivingHudBackground, 11 * scale);
+    if (source.Length > 0) draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
 
-    string speed = hud.speed >= 0 && hud.speed <= 2000 ? Text::Format("%.0f", hud.speed) : "--";
-    draw.AddText(pos + vec2(12, 26) * scale, HudText, speed, null, 28 * scale);
-    draw.AddText(pos + vec2(71, 36) * scale, HudMuted, "km/h", null, 16 * scale);
-    if (hud.gear > 0 && hud.gear <= 12) draw.AddText(pos + vec2(120, 29) * scale, HudText, "G" + hud.gear, null, 20 * scale);
-    if (hud.rpm >= 100 && hud.rpm <= 30000) {
-        draw.AddText(pos + vec2(193, 31) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
+    float rowY = source.Length > 0 ? 26 : 7;
+    float column = 12;
+    if (S_DrivingHudSpeed) {
+        string speed = hud.speed >= 0 && hud.speed <= 2000 ? Text::Format("%.0f", hud.speed) : "--";
+        draw.AddText(pos + vec2(column, rowY) * scale, HudText, speed, null, 28 * scale);
+        draw.AddText(pos + vec2(76, rowY + 10) * scale, HudMuted, "km/h", null, 16 * scale);
+        column += 108;
+    }
+    if (gear) {
+        draw.AddText(pos + vec2(column, rowY + 3) * scale, HudText, "G" + hud.gear, null, 20 * scale);
+        column += 73;
+    }
+    if (rpm) draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
+    if (rpmBar) {
         float fraction = Math::Clamp(hud.rpm / 12000.0f, 0.0f, 1.0f);
         for (uint i = 0; i < 26; i++) {
             vec4 fill = float(i + 1) / 26.0f > fraction ? vec4(0.23f, 0.29f, 0.37f, 0.80f)
                 : (i >= 22 ? HudBrake : (i >= 15 ? HudGas : vec4(1, 0.72f, 0.31f, 1)));
-            draw.AddRectFilled(vec4(pos.x + (12 + i * 10) * scale, pos.y + 61 * scale, 8 * scale, 5 * scale), fill, 2 * scale);
+            draw.AddRectFilled(vec4(pos.x + (12 + i * 10) * scale, pos.y + (headerHeight - 11) * scale,
+                8 * scale, 5 * scale), fill, 2 * scale);
         }
     }
-    if (hud.hasInputs) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, HudHeaderHeight + HudPadGap) * scale, hud, scale);
+    if (pad) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, fullHeight - HudPadHeight) * scale, hud, scale);
 }
 
 void DrawDrivingHud() {
@@ -174,7 +184,20 @@ void DrawDrivingHud() {
     float height = float(ScreenHeight()) / UI::GetScale();
     float scale = Math::Clamp(S_DrivingHudScale, 0.6f, 1.5f);
     int x = 8 + int(S_DrivingHudX * Math::Max(0.0f, width - HudWidth * scale - 28));
-    float hudHeight = (HudHeaderHeight + HudPadGap + HudPadHeight) * scale;
+    string source = S_DrivingHudSource ? hud.source : "";
+    if (S_DrivingHudSpikes && hud.spikes >= 0)
+        source += (source.Length > 0 ? "  /  " : "") + hud.spikes + " spikes/s";
+    bool gear = S_DrivingHudGear && hud.gear > 0 && hud.gear <= 12;
+    bool validRpm = hud.rpm >= 100 && hud.rpm <= 30000;
+    bool rpm = S_DrivingHudRpm && validRpm;
+    bool rpmBar = S_DrivingHudRpmBar && validRpm;
+    bool pad = S_DrivingHudInputs && hud.hasInputs;
+    float headerHeight = (source.Length > 0 ? 26.0f : 7.0f)
+        + (S_DrivingHudSpeed || gear || rpm ? 32.0f : 0.0f) + (rpmBar ? 14.0f : 0.0f);
+    if (headerHeight == 7.0f) headerHeight = 0.0f;
+    float fullHeight = headerHeight + (pad ? HudPadHeight + (headerHeight > 0 ? HudPadGap : 0.0f) : 0.0f);
+    if (fullHeight == 0) return;
+    float hudHeight = fullHeight * scale;
     float bottom = Math::Max(0.0f, height - hudHeight - 28);
     float preferredY = S_DrivingHudY * Math::Max(0.0f, height - 160 * scale - 28);
     int y = 8 + int(Math::Min(preferredY, bottom));
@@ -183,7 +206,8 @@ void DrawDrivingHud() {
         | UI::WindowFlags::NoInputs | UI::WindowFlags::NoDocking;
     UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
     UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
-    if (UI::Begin("Driving HUD##slopReplay-hud", flags)) DrivingHud_Draw(hud, scale);
+    if (UI::Begin("Driving HUD##slopReplay-hud", flags))
+        DrivingHud_Draw(hud, scale, source, gear, rpm, rpmBar, pad, headerHeight, fullHeight);
     UI::End();
     UI::PopStyleColor(2);
 }

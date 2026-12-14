@@ -134,7 +134,7 @@ void StmReplay_Load009() {
         SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
         return;
     }
-    SavedReplays_Select(tracked);
+    Spectate_Queue(tracked);
     SetStatus("Added Mebe12's #009 STM recreation (" + FormatTime(Stm009Time) + ").", true);
 }
 #endif

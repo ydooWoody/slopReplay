@@ -276,7 +276,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     if (tracked !is null) {
         if (reviewSaved) {
             BindSavedReplayInputs(tracked, savedToken, replayUid);
-            SavedReplays_Select(tracked);
+            Spectate_Queue(tracked);
         }
         SetStatus("Added " + BaseName(path) + ".", true);
     } else SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
@@ -323,7 +323,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             if (first is null) @first = tracked;
             added++;
         }
-        if (reviewSaved) SavedReplays_Select(first);
+        if (reviewSaved) Spectate_Queue(first);
         SetStatus("Loaded " + added + "/" + task.Ghosts.Length + " ghost(s) from " + BaseName(path), true);
     } else {
         SetStatus("Replay_Load failed: " + string(task.ErrorDescription), true, true);
@@ -552,7 +552,11 @@ void LoadPbInner() {
         return;
     }
     SetStatus("Requesting personal best ghost ...");
-    auto task = sm.Map_GetRecordGhost(LocalUserId(), uid, "");
+    string context;
+#if MP4
+    context = g_lbVehicleContext;
+#endif
+    auto task = sm.Map_GetRecordGhost(LocalUserId(), uid, context);
     if (task is null) {
         SetStatus("Map_GetRecordGhost returned null.", true, true);
         return;
@@ -563,7 +567,7 @@ void LoadPbInner() {
     if (task.HasSucceeded) {
         if (task.Ghost is null) {
             SetStatus("No personal best ghost for this map.", true);
-        } else if (Ghosts_Add(task.Ghost, "PB") !is null) {
+        } else if (Ghosts_Add(task.Ghost, context.Length > 0 ? "PB (" + context + ")" : "PB") !is null) {
             SetStatus("Added personal best ghost.", true);
         } else {
             SetStatus("RaceGhost_Add rejected the personal best ghost" + AddRejectedWhy(), true, true);

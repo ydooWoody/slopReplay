@@ -10,7 +10,11 @@ void DrawLoadTab() {
     UI::BeginDisabled(rules is null || g_busy);
     if (UI::Button(Icons::Download + " Load my PB")) Load_PersonalBest();
     UI::EndDisabled();
-    AddSimpleTooltip("ScoreMgr.Map_GetRecordGhost(localUser, mapUid, \"\")");
+#if MP4
+    AddSimpleTooltip(g_lbVehicleContext.Length > 0 ? "Load your PB for " + g_lbVehicleContext : "Load your personal best ghost.");
+#else
+    AddSimpleTooltip("Load your personal best ghost.");
+#endif
     UI::SameLine();
     if (g_busy) UI::Text("\\$fc4working ...");
     else UI::Text("\\$888" + g_status);
@@ -136,6 +140,9 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     UI::SameLine();
     UI::Text("\\$888" + (g_lbBusy ? "fetching ..." : g_lbStatus));
 
+#if MP4
+    DrawLeaderboardVehicles(rules);
+#endif
     if (g_lbEntries.Length == 0) return;
     bool stale = g_lbMapUid != CurrentMapUid();
     if (stale) UI::Text("\\$fc4Fetched for another map - fetch again.");
@@ -152,7 +159,7 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
             UI::TableNextColumn(); UI::Text(e.name.Length > 0 ? e.name : e.login);
             UI::TableNextColumn(); UI::Text(FormatTime(e.score));
             UI::TableNextColumn();
-            UI::BeginDisabled(stale || g_busy || rules is null || e.url.Length == 0);
+            UI::BeginDisabled(stale || g_busy || g_lbBusy || rules is null || e.url.Length == 0);
             if (UI::Button(Icons::PlusCircle + "##lb" + i)) Lb_Load(e.rank);
             UI::EndDisabled();
             AddSimpleTooltip("Add this ghost and retrieve its recorded inputs when available");
@@ -160,4 +167,44 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
         UI::EndTable();
     }
 }
+
+#if MP4
+bool g_lbUseAlternateVehicleContexts = false;
+string g_lbCustomContext;
+
+void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
+    string native = g_lbFetchedContext;
+    if (g_lbVehicleContext.Length > 0 || native.Length == 0) {
+        auto app = App();
+        native = app !is null && app.CurrentCampaign !is null ? app.CurrentCampaign.ScoreContext : native;
+    }
+    string selected = g_lbVehicleContext;
+    string label = selected.Length > 0 ? selected : native.Length > 0 ? "Auto (" + native + ")" : "Auto";
+    UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
+    UI::SetNextItemWidth(224);
+    if (UI::BeginCombo("Vehicle leaderboard", label)) {
+        if (UI::Selectable("Auto (campaign)", selected.Length == 0)) Lb_SelectVehicle("");
+        if (Lb_IsMultiVehicle(native) || UI::CollapsingHeader("Vehicle leaderboards")) {
+            bool nativeUnsuffixed = LbVehicles.Find(native) >= 0;
+            string suffix = nativeUnsuffixed != g_lbUseAlternateVehicleContexts ? "" : "2";
+            for (uint i = 0; i < LbVehicles.Length; i++) {
+                string context = LbVehicles[i] + suffix;
+                if (UI::Selectable(LbVehicles[i], selected == context)) Lb_SelectVehicle(context);
+                AddSimpleTooltip(context);
+            }
+            g_lbUseAlternateVehicleContexts = UI::Checkbox(
+                nativeUnsuffixed ? "Use contexts ending in 2" : "Use unsuffixed vehicle contexts", g_lbUseAlternateVehicleContexts);
+        }
+        UI::SetNextItemWidth(184);
+        bool submitted = false;
+        g_lbCustomContext = UI::InputText("##custom-score-context", g_lbCustomContext, submitted);
+        UI::SameLine();
+        if (UI::Button("Use context") && g_lbCustomContext.Trim().Length > 0)
+            Lb_SelectVehicle(g_lbCustomContext.Trim());
+        AddSimpleTooltip("Enter a custom score context for the title pack.");
+        UI::EndCombo();
+    }
+    UI::EndDisabled();
+}
+#endif
 

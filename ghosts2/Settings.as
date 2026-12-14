@@ -110,6 +110,22 @@ bool S_SpectateEndRoundSequence = false;
 bool S_ShowGhostInputs = true;
 [Setting category="Driving HUD" name="Show while driving"]
 bool S_ShowDrivingHud = true;
+[Setting category="Driving HUD" name="Show steering and pedals"]
+bool S_DrivingHudInputs = true;
+[Setting category="Driving HUD" name="Show steering percentage"]
+bool S_DrivingHudSteerPercent = true;
+[Setting category="Driving HUD" name="Show speed"]
+bool S_DrivingHudSpeed = true;
+[Setting category="Driving HUD" name="Show gear"]
+bool S_DrivingHudGear = true;
+[Setting category="Driving HUD" name="Show RPM number"]
+bool S_DrivingHudRpm = true;
+[Setting category="Driving HUD" name="Show RPM bar"]
+bool S_DrivingHudRpmBar = true;
+[Setting category="Driving HUD" name="Show input source"]
+bool S_DrivingHudSource = true;
+[Setting category="Driving HUD" name="Show steering spikes"]
+bool S_DrivingHudSpikes = true;
 [Setting category="Driving HUD" name="Horizontal position" min=0 max=1 description="0 is the left edge and 1 is the right edge."]
 float S_DrivingHudX = 0.08f;
 [Setting category="Driving HUD" name="Vertical position" min=0 max=1 description="0 is the top edge and 1 is the bottom edge."]

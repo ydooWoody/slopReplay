@@ -131,13 +131,19 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         UI::TableNextColumn();
         UI::BeginDisabled(rules is null);
         bool isSpec = g_specActive && g_specInstId == pg.instId && pg.instId != 0;
+        bool queued = g_specQueued is pg;
+        bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
-        UI::BeginDisabled(specWhy.Length > 0);
-        if (UI::Button(isSpec ? Icons::Eye + "##spec" : Icons::EyeSlash + "##spec")) {
-            if (isSpec) Spectate_Stop(); else Spectate_Start(pg.instId);
+        UI::BeginDisabled(!queued && !canQueue && specWhy.Length > 0);
+        if (UI::Button((isSpec ? Icons::Eye : queued ? "\\$fc4" + Icons::Eye : Icons::EyeSlash) + "##spec")) {
+            if (isSpec) Spectate_Stop();
+            else if (queued) @g_specQueued = null;
+            else Spectate_Start(pg.instId);
         }
         UI::EndDisabled();
-        AddSimpleTooltip(specWhy.Length > 0 ? specWhy : (isSpec ? "Stop spectating" : "Spectate (SpectatorForcedTarget)"));
+        AddSimpleTooltip(isSpec ? "Stop spectating" : queued ? "Cancel queued follow"
+                         : canQueue ? "Follow automatically when the run starts"
+                         : specWhy.Length > 0 ? specWhy : "Spectate this ghost");
         UI::SameLine();
         if (UI::Button(Icons::Refresh + "##readd")) {
             pg.gaveUp = false;
@@ -248,15 +254,21 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
 
         UI::TableNextColumn();
         bool isSpec = g_specActive && g_specInstId != 0 && g_specInstId == pg.instId;
+        bool queued = g_specQueued is pg;
+        bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
-        UI::BeginDisabled(specWhy.Length > 0 || pg.instId == 0 || (!isSpec && !CamTarget_GhostHasVis(pg)));
-        if (UI::Button((isSpec ? "\\$8f8" + Icons::Eye : Icons::EyeSlash) + "##spec")) {
-            if (isSpec) Spectate_Stop(); else Spectate_Start(pg.instId);
+        UI::BeginDisabled(pg.instId == 0 || (!queued && !canQueue
+            && (specWhy.Length > 0 || (!isSpec && !CamTarget_GhostHasVis(pg)))));
+        if (UI::Button((isSpec ? "\\$8f8" + Icons::Eye : queued ? "\\$fc4" + Icons::Eye : Icons::EyeSlash) + "##spec")) {
+            if (isSpec) Spectate_Stop();
+            else if (queued) @g_specQueued = null;
+            else Spectate_Start(pg.instId);
         }
         UI::EndDisabled();
-        AddSimpleTooltip(specWhy.Length > 0 ? specWhy
-                         : (isSpec ? "Stop spectating"
-                            : (CamTarget_GhostHasVis(pg) ? "Spectate this ghost" : "No playback right now (seek it back or restart)")));
+        AddSimpleTooltip(isSpec ? "Stop spectating" : queued ? "Cancel queued follow"
+                         : canQueue ? "Follow automatically when the run starts"
+                         : specWhy.Length > 0 ? specWhy
+                         : CamTarget_GhostHasVis(pg) ? "Spectate this ghost" : "No playback right now (seek it back or restart)");
         UI::SameLine();
         UI::BeginDisabled(t < 0);
         bool scrubOpen = g_scrubGhost is pg;
