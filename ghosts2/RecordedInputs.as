@@ -94,13 +94,13 @@ void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, co
     if (request is null) return;
     uint64 deadline = Time::Now + 20000;
     while (!request.Finished() && Time::Now < deadline && CurrentMapUid() == uid
-        && request.ProgressDownload() <= 33554432) yield();
+        && ReplayDownloadWithinLimit(request, 33554432)) yield();
     if (!request.Finished()) {
-        request.Cancel();
+        ReplayCancelDownload(request);
         return;
     }
     if (CurrentMapUid() != uid) return;
-    if (request.ResponseCode() != 200 || request.ProgressDownload() > 33554432) {
+    if (request.ResponseCode() != 200 || !ReplayDownloadWithinLimit(request, 33554432)) {
         trace("slopReplay++: replay download unavailable (HTTP " + request.ResponseCode() + ")");
         return;
     }

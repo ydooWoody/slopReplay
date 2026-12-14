@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.10
+# slopReplay++ 1.3.11
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -37,6 +37,7 @@ The helper runs in the background. Run it again after restarting Windows. When y
 - Enable **Playback → Show car names** to keep names above cars visible without the game's keyboard shortcut.
 - **Pause**, drag the timeline, or use the step buttons to inspect a moment. The scrubber shows the ghost's playback time. The game's bottom timer continues to show the live run's time.
 - **Details** has the input trace, **Compare splits**, and **Loop section**. To repeat a corner, mark it with **Set start here** and **Set end here**, then select **Play loop**.
+- In **Details → Bookmarks**, give a replay position an optional label and add it. Select its timestamp to pause and jump back. Bookmarks are stored locally for the current replay.
 - **Linked** applies pause, seeking, and playback speed to every started ghost. **Solo** controls just the selected ghost. **Sync** returns playback to the game clock.
 
 ## Driving HUD

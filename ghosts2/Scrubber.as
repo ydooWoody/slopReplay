@@ -162,7 +162,8 @@ void DrawScrubberWindow() {
 
     string position = t < 0 ? "Waiting for race start" : FormatTime(uint(displayTime));
     UI::Text(pg.DisplayName() + "\\$z  |  " + position + (knownFinish ? " / " + FormatTime(pg.raceTime) : ""));
-    UI::SameLine(w - 44);
+    UI::SameLine();
+    UI::SetCursorPos(vec2(w - 44, UI::GetCursorPos().y));
     if (UI::Button(Icons::Times + "##close", vec2(34, 0))) {
         Scrubber_Close();
         UI::End();

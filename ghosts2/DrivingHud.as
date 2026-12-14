@@ -32,7 +32,11 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
     DrivingHud_ShowReversePedal(hud, vis.FrontSpeed);
     if (S_DrivingHudEffects) {
 #if TURBO
-        hud.effects = vis.ActiveEffects & EffectFreewheel;
+        auto race = CurrentRace();
+        if (race !is null && race.GameTerminals.Length == 1 && race.GameTerminals[0] !is null) {
+            auto car = cast<CTrackManiaPlayer>(race.GameTerminals[0].ControlledPlayer);
+            if (car !is null && car.FreeWheelingDuration > 0) hud.effects |= EffectFreewheel;
+        }
         // The Turbo game can report multiple boost levels in this byte.
         if (vis.m_vis !is null && Dev::GetOffsetUint8(vis.m_vis, 0x1A0) > 0) hud.effects |= EffectTurbo;
 #else

@@ -260,11 +260,27 @@ void TimeCtl_RemoveHook() {
 // --- record lookup ----------------------------------------------------------
 
 uint64 SafeU64(uint64 addr) {
+#if TURBO
+    try { return Dev::ReadUInt64(uint(addr)); } catch { return 0; }
+#else
     try { return Dev::SafeReadUInt64(addr); } catch { return 0; }
+#endif
 }
 
 uint SafeU32(uint64 addr) {
+#if TURBO
+    try { return Dev::ReadUInt32(uint(addr)); } catch { return 0; }
+#else
     try { return Dev::SafeReadUInt32(addr); } catch { return 0; }
+#endif
+}
+
+float GhostReadFloat(uint64 addr) {
+#if TURBO
+    return Dev::ReadFloat(uint(addr));
+#else
+    return Dev::SafeReadFloat(addr);
+#endif
 }
 
 // One pointer as the process stores it (Turbo is 32-bit).
@@ -394,9 +410,9 @@ bool TimeCtl_GhostPos(PluginGhost@ pg, vec3 &out pos) {
     uint64 vis = TimeCtl_TurboGhostRenderState(pg);
     if (vis == 0) return false;
     try {
-        pos = vec3(Dev::SafeReadFloat(vis + O_Vis_Position),
-                   Dev::SafeReadFloat(vis + O_Vis_Position + 4),
-                   Dev::SafeReadFloat(vis + O_Vis_Position + 8));
+        pos = vec3(GhostReadFloat(vis + O_Vis_Position),
+                   GhostReadFloat(vis + O_Vis_Position + 4),
+                   GhostReadFloat(vis + O_Vis_Position + 8));
     } catch { return false; }
     return true;
 }
@@ -417,9 +433,9 @@ bool TimeCtl_GhostPose(PluginGhost@ pg, vec3 &out pos, vec3 &out forward, vec3 &
     try {
         // The visual transform stores the up and forward axes before translation.
         uint64 axis = vis + O_Vis_Position - 24;
-        up = vec3(Dev::SafeReadFloat(axis), Dev::SafeReadFloat(axis + 4), Dev::SafeReadFloat(axis + 8));
-        forward = vec3(Dev::SafeReadFloat(axis + 12), Dev::SafeReadFloat(axis + 16), Dev::SafeReadFloat(axis + 20));
-        pos = vec3(Dev::SafeReadFloat(axis + 24), Dev::SafeReadFloat(axis + 28), Dev::SafeReadFloat(axis + 32));
+        up = vec3(GhostReadFloat(axis), GhostReadFloat(axis + 4), GhostReadFloat(axis + 8));
+        forward = vec3(GhostReadFloat(axis + 12), GhostReadFloat(axis + 16), GhostReadFloat(axis + 20));
+        pos = vec3(GhostReadFloat(axis + 24), GhostReadFloat(axis + 28), GhostReadFloat(axis + 32));
         float forwardLength = forward.Length();
         float upLength = up.Length();
         return forwardLength >= 0.9f && forwardLength <= 1.1f

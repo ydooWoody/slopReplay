@@ -14,6 +14,23 @@
 //   * CGamePlaygroundUIConfig has no SpectatorForcedTarget / SpectatorForceCameraType, so spectating
 //     goes through the camera set instead (see CameraTarget.as)
 
+bool ReplayDownloadWithinLimit(Net::HttpRequest@ request, uint maxBytes) {
+#if TURBO
+    // Older Turbo Openplanet exposes the response buffer after the request finishes.
+    if (!request.Finished()) return true;
+    auto body = request.Buffer();
+    return body !is null && body.GetSize() <= maxBytes;
+#else
+    return request.ProgressDownload() <= maxBytes;
+#endif
+}
+
+void ReplayCancelDownload(Net::HttpRequest@ request) {
+#if !TURBO
+    request.Cancel();
+#endif
+}
+
 #if TURBO
 
 // Turbo keeps DataMgr and ScoreMgr on the menus' title ManiaApp as well as on the rules nod. The rules

@@ -22,12 +22,12 @@ Net::HttpRequest@ Mx_Request(const string &in endpoint, const string &in uid, ui
     request.Start();
     uint64 deadline = Time::Now + 20000;
     while (!request.Finished() && CurrentMapUid() == uid
-        && Time::Now < deadline && request.ProgressDownload() <= maxBytes) yield();
+        && Time::Now < deadline && ReplayDownloadWithinLimit(request, maxBytes)) yield();
     if (!request.Finished()) {
-        request.Cancel();
+        ReplayCancelDownload(request);
         return null;
     }
-    if (CurrentMapUid() != uid || request.ProgressDownload() > maxBytes) return null;
+    if (CurrentMapUid() != uid || !ReplayDownloadWithinLimit(request, maxBytes)) return null;
     return request;
 }
 

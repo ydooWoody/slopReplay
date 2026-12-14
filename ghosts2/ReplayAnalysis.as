@@ -178,6 +178,8 @@ void Analysis_DrawControls(PluginGhost@ ghost, int now) {
         }
         UI::EndPopup();
     }
+    UI::SameLine();
+    Bookmarks_Draw(ghost, now);
     if (S_DrivingHudSpikes) {
         int spikes = RecordedSpikeCount(FindRecordedInputRun(ghost), now);
         UI::SameLine();

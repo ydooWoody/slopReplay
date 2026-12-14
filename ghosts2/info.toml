@@ -2,7 +2,7 @@
 name     = "slopReplay++"
 author   = "XertroV"
 category = "Utilities"
-version  = "1.3.10"
+version  = "1.3.11"
 
 [script]
 #__DEFINES__

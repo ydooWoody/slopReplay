@@ -80,14 +80,14 @@ void StmReplay_LoadInner() {
         auto request = Net::HttpGet(url);
         uint deadline = Time::Now + 20000;
         while (request !is null && !request.Finished() && Time::Now < deadline && LoadStillWanted()
-            && request.ProgressDownload() <= 33554432) yield();
+            && ReplayDownloadWithinLimit(request, 33554432)) yield();
         if (request is null || !request.Finished()) {
-            if (request !is null) request.Cancel();
+            if (request !is null) ReplayCancelDownload(request);
             if (LoadStillWanted()) SetStatus("The STM replay download timed out.", true, true);
             return;
         }
         if (!LoadStillWanted()) return;
-        if (request.ResponseCode() != 200 || request.ProgressDownload() > 33554432) {
+        if (request.ResponseCode() != 200 || !ReplayDownloadWithinLimit(request, 33554432)) {
             SetStatus("STM replay download unavailable (HTTP " + request.ResponseCode() + ").", true, true);
             return;
         }

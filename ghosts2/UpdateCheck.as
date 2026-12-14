@@ -112,7 +112,7 @@ void UpdateCheckInner() {
     uint deadline = Time::Now + 20000;
     while (!req.Finished() && Time::Now < deadline) yield();
     if (!req.Finished()) {
-        req.Cancel();
+        ReplayCancelDownload(req);
         g_updLastError = "timed out";
         trace("slopReplay++: update check timed out");
         return;
