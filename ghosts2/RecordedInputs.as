@@ -48,11 +48,12 @@ void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token, const str
 }
 
 #if TURBO
-string TurboSavedReplayUrl(const string &in token, const string &in replayUid = "") {
+string TurboSavedReplayUrl(const string &in token, const string &in replayUid = "", bool requireStm009 = false) {
     string manifest = IO::FromStorageFolder("turbo-saved-replays.json");
     if (!IO::FileExists(manifest)) return "";
     try {
         auto data = Json::FromFile(manifest);
+        if (requireStm009 && (!data.HasKey("stm009") || !bool(data["stm009"]))) return "";
         string address = string(data["address"]);
         const string local = "http://127.0.0.1:";
         if (!address.StartsWith(local)) return "";

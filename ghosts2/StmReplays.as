@@ -1,33 +1,44 @@
 #if TURBO
 Json::Value@ g_stmReplays;
 bool g_stmReplaysRead = false;
+const string Stm009Token = "stm-009-recreation";
+const uint Stm009Time = 26316;
 
-Json::Value@ StmReplayForMap() {
+string StmCampaignTrack() {
+    auto map = CurrentMap();
+    auto rules = CurrentRules();
+    if (map is null || rules is null || rules.ServerModeName != "TMC_CampaignSolo") return "";
+    return Text::StripFormatCodes(string(map.MapName));
+}
+
+Json::Value@ StmReplayForMap(const string &in number) {
+    if (number.Length == 0) return null;
     if (!g_stmReplaysRead) {
         g_stmReplaysRead = true;
         try { @g_stmReplays = Json::FromFile("StmReplays.json"); }
         catch { warn("Could not read the STM replay index."); }
     }
-    auto map = CurrentMap();
-    auto rules = CurrentRules();
-    if (map is null || rules is null || rules.ServerModeName != "TMC_CampaignSolo") return null;
     // The original STM recordings predate retail and use different map UIDs.
     // Resolve them by the campaign track number while in Turbo's official solo mode.
-    string number = Text::StripFormatCodes(string(map.MapName));
     if (g_stmReplays is null || !g_stmReplays.HasKey(number)) return null;
     return g_stmReplays[number];
 }
 
 void DrawStmReplayButton() {
-    auto entry = StmReplayForMap();
-    UI::BeginDisabled(entry is null || g_busy);
-    if (UI::Button("STM") && entry !is null) {
+    string track = StmCampaignTrack();
+    bool recreation = track == "009";
+    auto entry = StmReplayForMap(track);
+    UI::BeginDisabled((entry is null && !recreation) || g_busy);
+    if (UI::Button("STM") && (entry !is null || recreation)) {
         LoadBegin();
         startnew(CoroutineFunc(StmReplay_Load));
     }
     UI::EndDisabled();
     if (UI::IsItemHovered(UI::HoveredFlags::AllowWhenDisabled)) {
-        if (entry is null) {
+        if (recreation) {
+            UI::SetTooltip("Load Mebe12's recreation of the #009 STM (" + FormatTime(Stm009Time)
+                + "). The ghost file has no recorded inputs.");
+        } else if (entry is null) {
             UI::SetTooltip("No verified STM replay for this map.");
         } else {
             uint time = uint(entry["time"]), target = uint(entry["target"]);
@@ -51,7 +62,12 @@ void StmReplay_Load() {
 
 void StmReplay_LoadInner() {
     if (!LoadStillWanted()) return;
-    auto entry = StmReplayForMap();
+    string track = StmCampaignTrack();
+    if (track == "009") {
+        StmReplay_Load009();
+        return;
+    }
+    auto entry = StmReplayForMap(track);
     if (entry is null) return;
     uint time = uint(entry["time"]);
     string uid = string(entry["uid"]);
@@ -92,5 +108,33 @@ void StmReplay_LoadInner() {
         }
     }
     LoadReplayInner(path, true, time, uid);
+}
+
+void StmReplay_Load009() {
+    string url = TurboSavedReplayUrl(Stm009Token, g_loadForMapUid, true);
+    if (url.Length == 0) {
+        SetStatus("Start the v1.2 ReplayInputs helper for Turbo, then select STM again.", true, true);
+        return;
+    }
+    auto dm = DataMgr();
+    if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
+    SetStatus("Loading Mebe12's #009 STM recreation ...");
+    auto ghost = dm.GhostRetrieve(url);
+    uint deadline = Time::Now + 8000;
+    while (ghost !is null && ghost.DataState == CGameGhostScript::EDataState::InProgress
+        && Time::Now < deadline && LoadStillWanted()) yield();
+    if (!LoadStillWanted()) return;
+    if (ghost is null || ghost.DataState != CGameGhostScript::EDataState::Ready
+        || ScriptGhostTime(ghost) != Stm009Time || !string(ghost.Nickname).EndsWith("Mebe12")) {
+        SetStatus("Could not load Mebe12's #009 STM recreation. Check the v1.2 ReplayInputs helper.", true, true);
+        return;
+    }
+    auto tracked = Ghosts_Add(ghost, "Mebe12's #009 STM recreation");
+    if (tracked is null) {
+        SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
+        return;
+    }
+    SavedReplays_Select(tracked);
+    SetStatus("Added Mebe12's #009 STM recreation (" + FormatTime(Stm009Time) + ").", true);
 }
 #endif
