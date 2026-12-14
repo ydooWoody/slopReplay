@@ -32,6 +32,17 @@ bool g_lbAutoFetched = false;
 
 uint Lb_PageSize() { return Math::Clamp(S_LeaderboardCount, 1, 50); }
 
+uint Lb_PageSizeAt(uint offset) {
+    // TM2's native top-ten query can return rank one when the bulk query skips it.
+    return offset == 0 && LbIsZoned ? Math::Min(Lb_PageSize(), uint(10)) : Lb_PageSize();
+}
+
+uint Lb_PreviousPageOffset() {
+    uint firstSize = Lb_PageSizeAt(0);
+    if (g_lbOffset <= firstSize) return 0;
+    return g_lbOffset - Math::Min(g_lbOffset - firstSize, Lb_PageSize());
+}
+
 bool Lb_WantAutoFetch() {
     return !g_lbBusy && g_lbEntries.Length == 0 && !g_lbAutoFetched;
 }
@@ -90,6 +101,43 @@ string Lb_ScoreContext(CGameDataFileManagerScript@ files, const string &in uid) 
 }
 
 #if MP4
+string Lb_RecordLabel(CGameManialinkFrame@ frame, const string &in controlId) {
+    if (frame is null) return "";
+    auto label = cast<CGameManialinkLabel>(frame.GetFirstChild(controlId));
+    return label is null ? "" : string(label.Value);
+}
+
+// The replay service can return an older nickname. Use the native records
+// panel on the active campaign board when its zone, rank and time agree.
+void Lb_UseRecordsPanelNames(const string &in zone) {
+    auto app = App();
+    if (app is null) return;
+    auto network = cast<CGameCtnNetwork>(app.Network);
+    if (network is null || network.ClientManiaAppPlayground is null) return;
+    auto layersOwner = network.ClientManiaAppPlayground;
+    for (uint i = 0; i < layersOwner.UILayers.Length; i++) {
+        auto layer = layersOwner.UILayers[i];
+        if (layer is null || layer.LocalPage is null) continue;
+        auto panel = cast<CGameManialinkFrame>(layer.LocalPage.GetFirstChild("FrameRecordsPanel"));
+        if (panel is null || Lb_RecordLabel(panel, "LabelRecordsZone").ToLower() != zone.ToLower()) continue;
+        auto top = cast<CGameManialinkFrame>(panel.GetFirstChild("FrameTopRecords"));
+        if (top is null) continue;
+        for (uint j = 0; j < top.Controls.Length; j++) {
+            auto row = cast<CGameManialinkFrame>(top.Controls[j]);
+            if (row is null) continue;
+            auto entry = Lb_FindByRank(Text::ParseUInt(Lb_RecordLabel(row, "LabelRank")));
+            if (entry is null || FormatTime(entry.score) != Lb_RecordLabel(row, "LabelTime")) continue;
+            auto nameFrame = cast<CGameManialinkFrame>(row.GetFirstChild("FrameRecordNickname"));
+            string name = Lb_RecordLabel(nameFrame, "LabelNickname");
+            string plainName = Text::StripFormatCodes(name);
+            if (plainName.Length == 0) continue;
+            entry.name = Text::OpenplanetFormatCodes(name);
+            entry.plainName = plainName;
+        }
+        return;
+    }
+}
+
 bool Lb_IsMultiVehicle(const string &in context) {
     if (LbVehicles.Find(context) >= 0 || (context.EndsWith("2")
         && LbVehicles.Find(context.SubStr(0, context.Length - 1)) >= 0)) return true;
@@ -149,14 +197,15 @@ void LbFetchInner(uint offset) {
     string zone = Lb_Zone();
     string context = Lb_ScoreContext(rules.DataFileMgr, uid);
 #if MP4
+    string campaignContext = context;
     if (g_lbVehicleContext.Length > 0) context = g_lbVehicleContext;
 #endif
-    uint count = Lb_PageSize();
+    uint count = Lb_PageSizeAt(offset);
     g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
     // The native list can start at rank 2 even for offset zero. Keep its real
     // ranks and advance the next page past the last record we actually displayed.
     uint fromIndex = offset > 0 && g_lbFirstRankOmitted ? offset + 1 : offset;
-    auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(LocalUserId(), uid, context, wstring(zone), fromIndex, count);
+    auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), fromIndex, count);
     if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
     uint deadline = Time::Now + 20000;
     while (task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
@@ -186,6 +235,7 @@ void LbFetchInner(uint offset) {
         g_lbOffset = offset;
         if (offset == 0) g_lbFirstRankOmitted = g_lbEntries.Length > 0 && g_lbEntries[0].rank == 2;
 #if MP4
+        if (offset == 0 && context == campaignContext) Lb_UseRecordsPanelNames(zone);
         g_lbFetchedContext = context;
 #endif
         g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s)";
