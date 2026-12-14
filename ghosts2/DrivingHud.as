@@ -3,6 +3,7 @@ class DrivingHudSample {
     float steer, throttle, brake;
     float speed = -1, rpm;
     uint gear;
+    bool gearEstimated;
     uint effects;
     int spikes = -1;
     bool hasInputs;
@@ -64,6 +65,13 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         if (vehicle !is null && time - int(vehicle["timeMs"]) <= 250) {
             hud.speed = float(vehicle["speed"]);
             hud.rpm = float(vehicle["rpm"]);
+            if (S_DrivingHudGear && time - int(vehicle["timeMs"]) <= 150 && vehicle.HasKey("estimatedGear")) {
+                int estimate = int(vehicle["estimatedGear"]);
+                if (estimate > 0 && estimate <= 12) {
+                    hud.gear = uint(estimate);
+                    hud.gearEstimated = true;
+                }
+            }
             if (S_DrivingHudEffects && vehicle.HasKey("turbo") && bool(vehicle["turbo"]))
                 hud.effects |= EffectTurbo;
         }
@@ -84,7 +92,10 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             uint gear = Dev::SafeReadUInt32(vis + O_GhostVis_Gear);
             // A replay vehicle can leave the render state's gearbox at its default of first gear.
             if (gear > 1 && gear <= 12) ghost.gearTelemetryHasShifted = true;
-            if (ghost.gearTelemetryHasShifted && gear <= 12) hud.gear = gear;
+            if (ghost.gearTelemetryHasShifted && gear > 0 && gear <= 12) {
+                hud.gear = gear;
+                hud.gearEstimated = false;
+            }
 #endif
         } catch {}
         if (!hud.hasInputs && ReadGhostInputs(vis, hud.steer, hud.throttle, hud.brake)) {
@@ -179,8 +190,9 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     }
     if (gear) {
         bool gearKnown = hud.gear > 0 && hud.gear <= 12;
-        draw.AddText(pos + vec2(column, rowY + 3) * scale, gearKnown ? HudText : HudMuted,
-            gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
+        string gearLabel = gearKnown ? (hud.gearEstimated ? "~G" : "G") + hud.gear : "G–";
+        draw.AddText(pos + vec2(column, rowY + 3) * scale, gearKnown && !hud.gearEstimated ? HudText : HudMuted,
+            gearLabel, null, 20 * scale);
         column += 73;
     }
     if (rpm) draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);

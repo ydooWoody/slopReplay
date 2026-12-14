@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using GBX.NET;
 using GBX.NET.Engines.Game;
 using GBX.NET.Engines.Scene;
@@ -12,6 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+const int vehicleSchemaVersion = 2;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -34,7 +36,7 @@ if (args.Length == 2 && args[0] == "--watch")
             if (!ValidUid(token)) continue;
             string destination = Path.Combine(storage, "leaderboard-inputs", uid, token + ".json");
             if (completed.Contains(file)) continue;
-            if (HasVehicleCache(destination))
+            if (HasVehicleCache(destination, vehicleSchemaVersion))
             {
                 completed.Add(file);
                 continue;
@@ -48,7 +50,9 @@ if (args.Length == 2 && args[0] == "--watch")
                     CGameCtnGhost ghost => [ghost],
                     _ => []
                 };
-                WriteRuns(destination, ExtractRuns(ghosts), jsonOptions);
+                bool upgrading = File.Exists(destination);
+                WriteRuns(destination, ExtractRuns(ghosts, vehicleSchemaVersion), jsonOptions);
+                if (upgrading) Thread.Sleep(100);
             }
             catch (Exception error)
             {
@@ -89,7 +93,7 @@ foreach (var path in replays)
         if (mapUid is null || !ValidUid(mapUid))
             continue;
 
-        foreach (var run in ExtractRuns(replay.Ghosts ?? []))
+        foreach (var run in ExtractRuns(replay.Ghosts ?? [], vehicleSchemaVersion))
         {
             if (!maps.TryGetValue(mapUid, out var runs)) maps[mapUid] = runs = [];
             if (!runs.Any(previous => previous.Login == run.Login && previous.TimeMs == run.TimeMs
@@ -113,7 +117,7 @@ return maps.Count > 0 ? 0 : 1;
 static bool ValidUid(string value) =>
     value.Length is > 0 and <= 64 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-static bool HasVehicleCache(string path)
+static bool HasVehicleCache(string path, int schemaVersion)
 {
     if (!File.Exists(path)) return false;
     try
@@ -123,7 +127,8 @@ static bool HasVehicleCache(string path)
         return json.RootElement.ValueKind == JsonValueKind.Array
             && json.RootElement.EnumerateArray().All(run => run.ValueKind == JsonValueKind.Object
                 && run.TryGetProperty("vehicle", out var vehicle) && vehicle.ValueKind == JsonValueKind.Array
-                && (vehicle.GetArrayLength() == 0 || vehicle[0].TryGetProperty("turbo", out _))
+                && run.TryGetProperty("vehicleSchemaVersion", out var version)
+                && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out int schema) && schema == schemaVersion
                 && run.TryGetProperty("steeringNormalized", out var normalized) && normalized.ValueKind == JsonValueKind.True);
     }
     catch (JsonException)
@@ -132,7 +137,7 @@ static bool HasVehicleCache(string path)
     }
 }
 
-static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts)
+static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, int schemaVersion)
 {
     foreach (var ghost in ghosts)
     {
@@ -142,7 +147,7 @@ static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts)
         if (samples.Count == 0) continue;
         yield return new RecordedRun(ghost.GhostLogin ?? "", ghost.GhostNickname ?? "",
             raceTime, samples, ghost.Inputs.Any(input => input is Steer) ? CountSpikes(samples, raceTime) : [],
-            ReadVehicleSamples(ghost, raceTime), SteeringNormalized: true);
+            ReadVehicleSamples(ghost, raceTime), VehicleSchemaVersion: schemaVersion, SteeringNormalized: true);
     }
 }
 
@@ -153,6 +158,7 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
     try
     {
         if (ghost.SampleData is not { } data) return samples;
+        var ratios = ReplayGearRatios(ghost.PlayerModel);
         foreach (var sample in data.Samples)
         {
             int time = sample.Time.TotalMilliseconds;
@@ -162,14 +168,57 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
             float rpm = car.RPM;
             if (!(speed is >= 0 and <= 2000) || !(rpm is >= 0 and <= 30000)) continue;
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
-            samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f));
+            samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f,
+                EstimateGear(car, rpm, ratios)));
         }
+        if (!ratios.IsEmpty) StabilizeGearEstimates(samples);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
     {
         Console.Error.WriteLine($"Vehicle samples unavailable: {error.Message}");
     }
     return samples;
+}
+
+// RPM per km/h with the drivetrain coupled, measured on recorded vehicle samples.
+// Use the replay driver's model ID since an Envimix map can host several different powertrains.
+static ReadOnlySpan<float> ReplayGearRatios(Ident? model) => (model?.Id, model?.Collection.ToString(), model?.Author) switch
+{
+    ("StadiumCar", "Vehicles", "Nadeo") => [102f, 61.2f, 44.5f, 30.7f, 23.7f],
+    ("BayCarNew.Item.Gbx", "Canyon", "bigbang1112") => [71.5f, 61.2f, 44.5f, 30.7f, 23.7f],
+    ("CanyonCar", "Vehicles", "Nadeo") or ("CanyonVehicle.Item.Gbx", "Canyon", "bigbang1112")
+        => [110f, 66f, 47.8f, 35.8f, 27.3f, 19.3f],
+    _ => []
+};
+
+static byte EstimateGear(CSceneVehicleCar.Sample car, float rpm, ReadOnlySpan<float> ratios)
+{
+    if (ratios.IsEmpty || rpm < 2800 || !car.RLOnGround || !car.RROnGround) return 0;
+    float forward = car.SpeedForward;
+    if (!(forward is >= 25f and <= 600f) || MathF.Abs(car.SpeedSideward) * 3.6f > forward * 0.45f) return 0;
+    float ratio = rpm / forward;
+    // The profiles have disjoint bands, including Bay's closely spaced first two gears.
+    for (byte i = 0; i < ratios.Length; i++)
+        if (MathF.Abs(ratio - ratios[i]) <= ratios[i] * 0.065f)
+            return (byte)(i + 1);
+    return 0;
+}
+
+static void StabilizeGearEstimates(List<VehicleSample> samples)
+{
+    const int maxNeighborGapMs = 150;
+    byte previousCandidate = 0;
+    for (int i = 0; i < samples.Count; i++)
+    {
+        var sample = samples[i];
+        byte candidate = sample.EstimatedGear;
+        bool previousMatches = i > 0 && previousCandidate == candidate && sample.TimeMs - samples[i - 1].TimeMs <= maxNeighborGapMs;
+        bool nextMatches = i + 1 < samples.Count && samples[i + 1].EstimatedGear == candidate
+            && samples[i + 1].TimeMs - sample.TimeMs <= maxNeighborGapMs;
+        if (candidate > 0 && !previousMatches && !nextMatches)
+            samples[i] = sample with { EstimatedGear = 0 };
+        previousCandidate = candidate;
+    }
 }
 
 static void WriteRuns(string path, IEnumerable<RecordedRun> runs, JsonSerializerOptions options)
@@ -233,9 +282,10 @@ static int[] CountSpikes(List<InputSample> samples, int raceTime)
 }
 
 record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
-record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo);
+record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte EstimatedGear);
 record RecordedRun(string Login, string Nickname, int TimeMs, List<InputSample> Inputs, int[] Spikes,
-    List<VehicleSample> Vehicle, bool SteeringNormalized);
+    List<VehicleSample> Vehicle, int VehicleSchemaVersion, bool SteeringNormalized);
 
 sealed class ReplayZLib : IZLib
 {

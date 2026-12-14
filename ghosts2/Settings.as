@@ -119,7 +119,7 @@ bool S_DrivingHudInputs = true;
 bool S_DrivingHudSteerPercent = true;
 [Setting category="Driving HUD" name="Show speed"]
 bool S_DrivingHudSpeed = true;
-[Setting category="Driving HUD" name="Show gear"]
+[Setting category="Driving HUD" name="Show gear" description="A tilde marks gears estimated from a ghost's recorded RPM and forward speed."]
 bool S_DrivingHudGear = true;
 [Setting category="Driving HUD" name="Show RPM number"]
 bool S_DrivingHudRpm = true;

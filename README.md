@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.2
+# slopReplay++ 1.3.3
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -43,7 +43,7 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 The HUD can show your inputs while driving and the ghost's inputs while reviewing. **Recorded inputs** indicates that the HUD is reading events from a replay file. Live driving uses VehicleState. Under **Settings → slopReplay++ → Driving HUD**, you can toggle the input pad, percentages, speed, gear, RPM number and bar, input source, and steering spike rate independently. The same panel has position, size, and color settings. If Dashboard is also enabled, you can disable it in Openplanet to show one input HUD.
 
-The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when they are available. **G–** indicates that the ghost's gear is unavailable.
+The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when they are available. With the updated ReplayInputs helper, a label like **~G3** is an estimate derived from recorded RPM and forward speed. The known models are stock Stadium, stock Canyon, and the Bay and Canyon cars in Nadeo Envimix. **G–** indicates that the gear is unavailable or the sample is ambiguous.
 
 Enable **Driving HUD → Show effect pop-ups** to see Turbo, Freewheeling, and the other car effects supported by each game as they happen. The pop-ups use the game's vehicle state while driving and recorded Turbo samples while reviewing a ghost with the updated ReplayInputs helper.
 
