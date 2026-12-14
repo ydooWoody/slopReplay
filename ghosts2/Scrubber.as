@@ -6,6 +6,8 @@ bool g_scrubWasPaused = false;
 int g_scrubDragValue = -1;
 uint g_scrubLastHover = 0;          // Time::Now when the mouse was last over the strip
 vec2 g_scrubLastSize = vec2(0, 0);  // last drawn window size (hover test while the strip is hidden)
+vec2 g_scrubLastPos;
+bool g_scrubDrawnThisFrame;
 bool g_scrubShowDetails = false;
 
 void Scrubber_Open(PluginGhost@ pg) {
@@ -138,6 +140,7 @@ void DrawSpectateMenu() {
 }
 
 void DrawScrubberWindow() {
+    g_scrubDrawnThisFrame = false;
     if (!Scrubber_GhostAlive()) {
         if (g_scrubGhost !is null) Scrubber_Close();
         return;
@@ -302,6 +305,8 @@ void DrawScrubberWindow() {
     {
         vec2 m = UI::GetMousePos();
         vec2 p0 = UI::GetWindowPos();
+        g_scrubDrawnThisFrame = true;
+        g_scrubLastPos = p0;
         g_scrubLastSize = UI::GetWindowSize();
         if (m.x >= p0.x && m.y >= p0.y && m.x <= p0.x + g_scrubLastSize.x && m.y <= p0.y + g_scrubLastSize.y) g_scrubLastHover = Time::Now;
     }

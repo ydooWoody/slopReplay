@@ -129,6 +129,8 @@ bool S_DrivingHudRpmBar = true;
 bool S_DrivingHudSource = true;
 [Setting category="Driving HUD" name="Show steering spikes"]
 bool S_DrivingHudSpikes = true;
+[Setting category="Driving HUD" name="Show effect pop-ups" description="Show active driving effects and recorded Turbo boosts beneath the input display."]
+bool S_DrivingHudEffects = false;
 [Setting category="Driving HUD" name="Horizontal position" min=0 max=1 description="0 is the left edge and 1 is the right edge."]
 float S_DrivingHudX = 0.08f;
 [Setting category="Driving HUD" name="Vertical position" min=0 max=1 description="0 is the top edge and 1 is the bottom edge."]

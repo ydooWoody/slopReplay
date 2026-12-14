@@ -3,6 +3,7 @@ class DrivingHudSample {
     float steer, throttle, brake;
     float speed = -1, rpm;
     uint gear;
+    uint effects;
     int spikes = -1;
     bool hasInputs;
     string source;
@@ -27,6 +28,16 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
     hud.rpm = VehicleState::GetRPM(vis);
     hud.gear = vis.CurGear;
     DrivingHud_ShowReversePedal(hud, vis.FrontSpeed);
+    if (S_DrivingHudEffects) {
+#if TURBO
+        hud.effects = vis.ActiveEffects & EffectFreewheel;
+        // The Turbo game can report multiple boost levels in this byte.
+        if (vis.m_vis !is null && Dev::GetOffsetUint8(vis.m_vis, 0x1A0) > 0) hud.effects |= EffectTurbo;
+#else
+        hud.effects = vis.ActiveEffects & 31;
+        if (vis.TurboActive) hud.effects |= EffectTurbo;
+#endif
+    }
     hud.hasInputs = true;
     hud.source = "Driving";
     return true;
@@ -53,6 +64,8 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         if (vehicle !is null && time - int(vehicle["timeMs"]) <= 250) {
             hud.speed = float(vehicle["speed"]);
             hud.rpm = float(vehicle["rpm"]);
+            if (S_DrivingHudEffects && vehicle.HasKey("turbo") && bool(vehicle["turbo"]))
+                hud.effects |= EffectTurbo;
         }
     }
 #if TURBO
@@ -148,10 +161,10 @@ void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample
 }
 
 void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source,
-    bool gear, bool rpm, bool rpmBar, bool pad, float headerHeight, float fullHeight) {
+    bool gear, bool rpm, bool rpmBar, bool pad, float headerHeight, float fullHeight, float effectStart, float effectHeight) {
     vec2 pos = UI::GetCursorScreenPos();
     auto draw = UI::GetWindowDrawList();
-    UI::Dummy(vec2(HudWidth, fullHeight) * scale);
+    UI::Dummy(vec2(HudWidth, effectStart + effectHeight) * scale);
     if (headerHeight > 0)
         draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, headerHeight * scale), S_DrivingHudBackground, 11 * scale);
     if (source.Length > 0) draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
@@ -181,10 +194,15 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         }
     }
     if (pad) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, fullHeight - HudPadHeight) * scale, hud, scale);
+    if (effectHeight > 0.0f) DrivingEffects_Draw(draw, pos + vec2(HudWidth * 0.5f, effectStart) * scale, scale);
 }
 
 void DrawDrivingHud() {
-    if (CurrentRace() is null || InGameMenuOpen() || !UI::IsGameUIVisible()) return;
+    auto race = CurrentRace();
+    if (race is null || InGameMenuOpen() || !UI::IsGameUIVisible()) {
+        if (drivingEffectFrameAt != 0) DrivingEffects_Reset();
+        return;
+    }
     PluginGhost@ target;
     if (g_scrubDragging && Scrubber_GhostAlive()) @target = g_scrubGhost;
     if (target is null && g_specActive) @target = Ghosts_FindByInstId(g_specInstId);
@@ -192,10 +210,16 @@ void DrawDrivingHud() {
         @target = g_scrubGhost;
     DrivingHudSample hud;
     if (target !is null) {
-        if (!S_ShowGhostInputs) return;
+        if (!S_ShowGhostInputs) {
+            if (drivingEffectFrameAt != 0) DrivingEffects_Reset();
+            return;
+        }
         DrivingHud_ReadGhost(target, hud);
     } else {
-        if (!S_ShowDrivingHud || !DrivingHud_ReadLocal(hud)) return;
+        if (!S_ShowDrivingHud || !DrivingHud_ReadLocal(hud)) {
+            if (drivingEffectFrameAt != 0) DrivingEffects_Reset();
+            return;
+        }
     }
 
     float width = float(ScreenWidth()) / UI::GetScale();
@@ -214,9 +238,15 @@ void DrawDrivingHud() {
         + (S_DrivingHudSpeed || gear || rpm ? 32.0f : 0.0f) + (rpmBar ? 14.0f : 0.0f);
     if (headerHeight == 7.0f) headerHeight = 0.0f;
     float fullHeight = headerHeight + (pad ? HudPadHeight + (headerHeight > 0 ? HudPadGap : 0.0f) : 0.0f);
-    if (fullHeight == 0) return;
-    float hudHeight = fullHeight * scale;
+    float effectHeight = DrivingEffects_Update(hud.effects, race, target);
+    if (fullHeight + effectHeight <= 0.0f) return;
+    float effectGap = fullHeight > 0.0f ? HudPadGap * Math::Min(1.0f, effectHeight / EffectRowHeight) : 0.0f;
+    float hudHeight = (fullHeight + effectGap + effectHeight) * scale;
     float bottom = Math::Max(0.0f, height - hudHeight - 28);
+    if (S_DrivingHudEffects && g_scrubDrawnThisFrame && x < g_scrubLastPos.x + g_scrubLastSize.x + 6.0f
+        && x + HudWidth * scale + 22.0f > g_scrubLastPos.x) {
+        bottom = Math::Min(bottom, Math::Max(0.0f, g_scrubLastPos.y - hudHeight - 30.0f));
+    }
     float preferredY = S_DrivingHudY * Math::Max(0.0f, height - 160 * scale - 28);
     int y = 8 + int(Math::Min(preferredY, bottom));
     UI::SetNextWindowPos(x, y, UI::Cond::Always);
@@ -225,7 +255,7 @@ void DrawDrivingHud() {
     UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
     UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
     if (UI::Begin("Driving HUD##slopReplay-hud", flags))
-        DrivingHud_Draw(hud, scale, source, gear, rpm, rpmBar, pad, headerHeight, fullHeight);
+        DrivingHud_Draw(hud, scale, source, gear, rpm, rpmBar, pad, headerHeight, fullHeight, fullHeight + effectGap, effectHeight);
     UI::End();
     UI::PopStyleColor(2);
 }

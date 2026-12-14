@@ -122,7 +122,8 @@ static bool HasVehicleCache(string path)
         using var json = JsonDocument.Parse(input);
         return json.RootElement.ValueKind == JsonValueKind.Array
             && json.RootElement.EnumerateArray().All(run => run.ValueKind == JsonValueKind.Object
-                && run.TryGetProperty("vehicle", out _)
+                && run.TryGetProperty("vehicle", out var vehicle) && vehicle.ValueKind == JsonValueKind.Array
+                && (vehicle.GetArrayLength() == 0 || vehicle[0].TryGetProperty("turbo", out _))
                 && run.TryGetProperty("steeringNormalized", out var normalized) && normalized.ValueKind == JsonValueKind.True);
     }
     catch (JsonException)
@@ -161,7 +162,7 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
             float rpm = car.RPM;
             if (!(speed is >= 0 and <= 2000) || !(rpm is >= 0 and <= 30000)) continue;
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
-            samples.Add(new VehicleSample(time, speed, rpm));
+            samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f));
         }
     }
     catch (Exception error) when (error is not OutOfMemoryException)
@@ -232,7 +233,7 @@ static int[] CountSpikes(List<InputSample> samples, int raceTime)
 }
 
 record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
-record VehicleSample(int TimeMs, float Speed, float Rpm);
+record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo);
 record RecordedRun(string Login, string Nickname, int TimeMs, List<InputSample> Inputs, int[] Spikes,
     List<VehicleSample> Vehicle, bool SteeringNormalized);
 
