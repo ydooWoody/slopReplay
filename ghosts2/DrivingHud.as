@@ -223,8 +223,10 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
     }
-    bool validRpm = hud.rpm >= 100.0f && hud.rpm <= 30000.0f;
-    if (S_DrivingHudRpm) {
+    // Suppress idle telemetry while the speed readout rounds to zero.
+    bool stopped = hud.speed >= 0.0f && hud.speed <= 0.5f;
+    bool validRpm = !stopped && hud.rpm >= 100.0f && hud.rpm <= 30000.0f;
+    if (S_DrivingHudRpm && !stopped) {
         string rpmText = validRpm ? Text::Format("%.0f rpm", hud.rpm) : "-- rpm";
         draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, rpmText, null, 16 * scale);
     }
