@@ -5,6 +5,9 @@ class PluginGhost {
     string recordedLeaderboardLogin;
     Json::Value@ recordedLeaderboardRuns;
     uint64 recordedLeaderboardNextCheck;
+#if MP4
+    bool gearTelemetryHasShifted;
+#endif
     CGameGhostScript@ ghost;
     string nickname;
     string source;          // where it came from (file path / "PB" / ...)
@@ -334,6 +337,9 @@ void Ghosts_ExpireRestartOffer() {
 
 void Ghosts_PumpSpawnForAdd() {
     if (g_spawnForAddAt == 0 || Time::Now < g_spawnForAddAt) return;
+#if MP4 || TURBO
+    if (reviewRules !is null) return;
+#endif
     if (!Race_RunStarted()) {
         // Sitting behind a mode's pre-run screen (CampaignSolo parks the car on the track behind the map's
         // challenge card). A spawn request from there takes the car away and leaves the card up, and the

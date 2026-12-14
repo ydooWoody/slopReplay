@@ -26,8 +26,11 @@ string S_ReplaysFolder = "";
 [Setting category="Leaderboard" name="Zone" description="Leaderboard zone passed to MapLeaderBoard_GetPlayerList, e.g. World or a zone path"]
 string S_LeaderboardZone = "World";
 
-[Setting category="Leaderboard" name="Records per page" min=1 max=100]
-uint S_LeaderboardCount = 10;
+[Setting category="Leaderboard" name="Records per page" min=1 max=50 description="Caps the list of records shown at once. A replay downloads when you choose it."]
+uint S_LeaderboardCount = 50;
+
+[Setting category="Spectate" name="Show car names" description="Keep in-game car names visible without using the game's keyboard toggle."]
+bool S_ShowCarNames = false;
 
 [Setting category="Loading" name="Show only .Replay.Gbx / .Ghost.Gbx" description="Uncheck to list every file in the folder."]
 bool S_FilterGhostFiles = true;

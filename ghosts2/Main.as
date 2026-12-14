@@ -21,13 +21,14 @@ void Main() {
 }
 
 void Update(float dt) {
+#if MP4 || TURBO
+    CountdownReview_Update();
+#endif
     Ghosts_Update();
+    GhostNames_Update();
     Spectate_UpdateQueue();
     AutoLoad_Update();
     TimeCtl_Update(dt);
-#if TURBO
-    TurboReview_Update();
-#endif
 #if MP4 || TURBO
     Analysis_UpdateLoop();
 #endif
@@ -40,11 +41,15 @@ void OnDisabled() { Cleanup(); }
 
 void Cleanup() {
     Scrubber_Close();
+    GhostNames_Restore();
     TimeCtl_RemoveHook();
     CamTarget_RemoveHook();
     // Leave the race as we found it: restore the UI config, drop our bookkeeping. Synchronously - a coroutine
     // started here would run on after the module holding its callback is gone.
     Spectate_StopForUnload();
+#if MP4 || TURBO
+    CountdownReview_End(true, true);
+#endif
     Ghosts_ForgetAll();
 }
 

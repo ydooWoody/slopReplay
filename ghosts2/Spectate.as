@@ -6,6 +6,25 @@ uint g_specInstId = 0;
 PluginGhost@ g_specQueued;
 string g_specQueuedMap;
 
+CTrackManiaRace@ g_namesRace;
+bool g_namesPrevious;
+
+void GhostNames_Restore() {
+    if (g_namesRace is null) return;
+    g_namesRace.ForceDisplayNames = g_namesPrevious;
+    @g_namesRace = null;
+}
+
+void GhostNames_Update() {
+    auto race = S_ShowCarNames ? CurrentRace() : null;
+    if (race !is g_namesRace) {
+        GhostNames_Restore();
+        @g_namesRace = race;
+        if (race !is null) g_namesPrevious = race.ForceDisplayNames;
+    }
+    if (race !is null && !race.ForceDisplayNames) race.ForceDisplayNames = true;
+}
+
 // Saved UI config so "Stop spectating" is reversible.
 bool g_specSaved = false;
 uint g_specPrevTarget = 0;
@@ -136,6 +155,12 @@ void Spectate_CycleCameraType(bool backwards) {
 // A restart is the sure way to end the spectator clip, but it also throws away a lap. Mid-lap, take the
 // clip-release path instead - same setting shape as the restart-on-add one, and the same reasoning.
 void Spectate_Stop() {
+#if MP4 || TURBO
+    if (CountdownReview_Active()) {
+        Spectate_StopEx(false);
+        return;
+    }
+#endif
     Spectate_StopEx(S_SpectateRespawnOnStop == RespawnOnAdd::Always
                     || (S_SpectateRespawnOnStop == RespawnOnAdd::UnlessMidLap && !Race_MidLap()));
 }

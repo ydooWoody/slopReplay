@@ -127,7 +127,7 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     // Turbo's board is a single local table: paging controls there would only ever refetch the same rows.
     if (LbIsZoned) {
         UI::SameLine();
-        uint count = Math::Clamp(S_LeaderboardCount, 1, 100);
+        uint count = Lb_PageSize();
         UI::BeginDisabled(g_lbOffset == 0 || g_lbEntries.Length == 0);
         if (UI::Button(Icons::ChevronLeft + "##lb-prev")) Lb_Fetch(g_lbOffset >= count ? g_lbOffset - count : 0);
         UI::EndDisabled();

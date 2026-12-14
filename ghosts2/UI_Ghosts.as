@@ -181,9 +181,11 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
 }
 
 void DrawPlaybackTab() {
-#if TURBO
-    TurboReview_Draw();
+#if MP4 || TURBO
+    CountdownReview_Draw();
 #endif
+    S_ShowCarNames = UI::Checkbox("Show car names", S_ShowCarNames);
+    AddSimpleTooltip("Keep in-game car names visible without the game's keyboard shortcut.");
     if (!TimeCtl_Available()) {
         UI::TextDisabled("Playback control needs a TrackMania race" + (S_TimeControl ? "" : " and the Time control setting") + ".");
         return;

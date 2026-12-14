@@ -36,6 +36,8 @@ uint g_lbAutoNextAt = 0;
 const uint LbAutoMaxTries = 6;
 const uint LbAutoRetryMs = 6000;
 
+uint Lb_PageSize() { return Math::Clamp(S_LeaderboardCount, 1, 50); }
+
 bool Lb_WantAutoFetch() {
     return !g_lbBusy && g_lbEntries.Length == 0 && g_lbAutoTries < LbAutoMaxTries && Time::Now >= g_lbAutoNextAt;
 }
@@ -162,7 +164,8 @@ void LbFetchInner(uint offset) {
         return;
     }
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
-    for (uint i = 0; i < dm.Records.Length; i++) {
+    uint limit = Lb_PageSize();
+    for (uint i = 0; i < dm.Records.Length && g_lbEntries.Length < limit; i++) {
         auto r = dm.Records[i];
         if (r is null) continue;
         LbEntry e;
@@ -196,7 +199,7 @@ void LbFetchInner(uint offset) {
 #if MP4
     if (g_lbVehicleContext.Length > 0) context = g_lbVehicleContext;
 #endif
-    uint count = Math::Clamp(S_LeaderboardCount, 1, 100);
+    uint count = Lb_PageSize();
     g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
     auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), offset, count);
     if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
@@ -210,7 +213,7 @@ void LbFetchInner(uint offset) {
     }
     if (task.HasSucceeded) {
         g_lbEntries.RemoveRange(0, g_lbEntries.Length);
-        for (uint i = 0; i < task.LeaderBoardInfo.Length; i++) {
+        for (uint i = 0; i < task.LeaderBoardInfo.Length && g_lbEntries.Length < count; i++) {
             auto info = task.LeaderBoardInfo[i];
             if (info is null) continue;
             LbEntry e;
@@ -242,6 +245,7 @@ void LbFetchInner(uint offset) {
 #if TURBO
 string Lb_AddTurboBuddyRecords(const string &in uid) {
     auto scores = ScoreMgr();
+    if (g_lbEntries.Length >= Lb_PageSize()) return "page full";
     if (scores is null) return "friends records unavailable";
     auto title = TitleManiaApp();
     if (title !is null && title.ScoreMgr !is null && title.DataMgr !is null) {
@@ -262,7 +266,8 @@ int Lb_QueryTurboBuddyRecords(CGameScoreAndLeaderBoardManagerScript@ scores, MwI
     bool ready = LbFetchStillWanted() && task.HasSucceeded;
     int added = 0;
     if (ready) {
-        for (uint i = 0; i < task.BuddiesChallengeRecord.Length; i++) {
+        uint limit = Lb_PageSize();
+        for (uint i = 0; i < task.BuddiesChallengeRecord.Length && g_lbEntries.Length < limit; i++) {
             auto record = task.BuddiesChallengeRecord[i];
             if (record is null || record.OpponentRecordTime == 0 || record.OpponentRecordUrl.Length == 0) continue;
             LbEntry entry;

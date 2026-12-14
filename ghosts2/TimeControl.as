@@ -338,11 +338,13 @@ bool TimeCtl_ReadRecord(uint64 r, GhostSlot@ slot) {
     } else {
         uint now = RaceNow();
         slot.ghostTime = slot.started && now >= slot.startTime ? int(now - slot.startTime) : -1;
-        if (slot.started && slot.ghostTime < 0 && TurboReview_Active()) slot.ghostTime = 0;
     }
 #else
     slot.ghostTime = slot.started ? int(uint(SafeU64(r + O_Rec_GhostTime) & 0xffffffff)) : -1;
     slot.engineGhostTime = slot.ghostTime;   // MP4 drives this field from inside the engine's own tick
+#endif
+#if MP4 || TURBO
+    if (slot.started && slot.ghostTime < 0 && CountdownReview_Active()) slot.ghostTime = 0;
 #endif
     return true;
 }

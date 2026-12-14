@@ -60,7 +60,8 @@ void Mx_FetchInner(const string &in uid) {
         g_mxStatus = "This map version is not listed on TM2 ManiaExchange.";
         return;
     }
-    auto request = Mx_Request("/api/replays?best=1&count=100&mapId=" + mapId, uid, MxApiLimit);
+    uint count = Lb_PageSize();
+    auto request = Mx_Request("/api/replays?best=1&count=" + count + "&mapId=" + mapId, uid, MxApiLimit);
     if (CurrentMapUid() != uid) return;
     if (request is null || request.ResponseCode() != 200) {
         g_mxStatus = "Could not fetch the ManiaExchange replays.";
@@ -72,7 +73,7 @@ void Mx_FetchInner(const string &in uid) {
         return;
     }
     auto results = json["Results"];
-    for (uint i = 0; i < results.Length; i++) {
+    for (uint i = 0; i < results.Length && g_mxReplays.Length < count; i++) {
         auto item = results[i];
         if (!item.HasKey("HasFile") || !bool(item["HasFile"]) || !item.HasKey("ReplayId") || !item.HasKey("ReplayTime")) continue;
         MxReplay row;

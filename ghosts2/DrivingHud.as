@@ -8,6 +8,14 @@ class DrivingHudSample {
     string source;
 }
 
+void DrivingHud_ShowReversePedal(DrivingHudSample@ hud, float frontSpeed) {
+    // In reverse, the vehicle state can report the brake pedal as engine throttle.
+    if (frontSpeed < -0.1f && frontSpeed > -100.0f && hud.throttle > 0.0f) {
+        hud.brake = Math::Max(hud.brake, hud.throttle);
+        hud.throttle = 0.0f;
+    }
+}
+
 bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
 #if DEPENDENCY_VEHICLESTATE
     auto vis = VehicleState::ViewingPlayerState();
@@ -18,6 +26,7 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
     hud.speed = vis.WorldVel.Length() * 3.6f;
     hud.rpm = VehicleState::GetRPM(vis);
     hud.gear = vis.CurGear;
+    DrivingHud_ShowReversePedal(hud, vis.FrontSpeed);
     hud.hasInputs = true;
     hud.source = "Driving";
     return true;
@@ -58,11 +67,18 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
                     Dev::SafeReadFloat(velocity + 8)).Length() * 3.6f;
             }
             if (hud.rpm < 100) hud.rpm = Dev::SafeReadFloat(vis + O_GhostVis_Rpm);
-            hud.gear = Dev::SafeReadUInt32(vis + O_GhostVis_Gear);
+#if MP4
+            uint gear = Dev::SafeReadUInt32(vis + O_GhostVis_Gear);
+            // A replay vehicle can leave the render state's gearbox at its default of first gear.
+            if (gear > 1 && gear <= 12) ghost.gearTelemetryHasShifted = true;
+            if (ghost.gearTelemetryHasShifted && gear <= 12) hud.gear = gear;
+#endif
         } catch {}
         if (!hud.hasInputs && ReadGhostInputs(vis, hud.steer, hud.throttle, hud.brake)) {
             hud.hasInputs = true;
             hud.source = "Ghost vehicle samples";
+            try { DrivingHud_ShowReversePedal(hud, Dev::SafeReadFloat(vis + O_GhostVis_FrontSpeed)); }
+            catch {}
             if (S_ShowSteeringSpikes) hud.spikes = SampleSteeringSpikes(ghost, time, hud.steer);
         }
     }
@@ -149,7 +165,9 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         column += 108;
     }
     if (gear) {
-        draw.AddText(pos + vec2(column, rowY + 3) * scale, HudText, "G" + hud.gear, null, 20 * scale);
+        bool gearKnown = hud.gear > 0 && hud.gear <= 12;
+        draw.AddText(pos + vec2(column, rowY + 3) * scale, gearKnown ? HudText : HudMuted,
+            gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
     }
     if (rpm) draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
@@ -187,7 +205,7 @@ void DrawDrivingHud() {
     string source = S_DrivingHudSource ? hud.source : "";
     if (S_DrivingHudSpikes && hud.spikes >= 0)
         source += (source.Length > 0 ? "  /  " : "") + hud.spikes + " spikes/s";
-    bool gear = S_DrivingHudGear && hud.gear > 0 && hud.gear <= 12;
+    bool gear = S_DrivingHudGear && (target !is null || (hud.gear > 0 && hud.gear <= 12));
     bool validRpm = hud.rpm >= 100 && hud.rpm <= 30000;
     bool rpm = S_DrivingHudRpm && validRpm;
     bool rpmBar = S_DrivingHudRpmBar && validRpm;

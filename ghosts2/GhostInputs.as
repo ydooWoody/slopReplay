@@ -45,6 +45,7 @@ const uint64 O_GhostVis_Steering = 0x4C0;
 const uint64 O_GhostVis_Throttle = 0x4C4;
 const uint64 O_GhostVis_Brake = 0x4CC;
 const uint64 O_GhostVis_WorldVelocity = 0x510;
+const uint64 O_GhostVis_FrontSpeed = 0x528;
 const uint64 O_GhostVis_Rpm = 0x5E8;
 const uint64 O_GhostVis_Gear = 0x5F4;
 
