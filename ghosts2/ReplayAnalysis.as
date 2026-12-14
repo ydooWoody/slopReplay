@@ -1,0 +1,179 @@
+#if MP4 || TURBO
+int analysisLoopStart = -1;
+int analysisLoopEnd = -1;
+bool analysisLoopEnabled;
+PluginGhost@ analysisReference;
+
+void Analysis_ResetLoop() {
+    analysisLoopStart = -1;
+    analysisLoopEnd = -1;
+    analysisLoopEnabled = false;
+}
+
+void Analysis_UpdateLoop() {
+    if (!analysisLoopEnabled || g_scrubDragging || !TimeCtl_Available()) return;
+    auto ghost = g_scrubGhost;
+    if (!Scrubber_GhostAlive()) {
+        Analysis_ResetLoop();
+        return;
+    }
+    if (ghost.paused) return;
+    int now = TimeCtl_GhostTime(ghost);
+    if (now >= 0 && (now < analysisLoopStart || now >= analysisLoopEnd))
+        Ctl_Seek(ghost, uint(analysisLoopStart));
+}
+
+bool Analysis_InputOn(Json::Value@ sample, bool brake) {
+    return brake ? float(sample["brake"]) > 0.01f : float(sample["throttle"]) < 0.98f;
+}
+
+void Analysis_JumpInput(PluginGhost@ ghost, Json::Value@ run, int now, bool brake, bool forward) {
+    auto inputs = run["inputs"];
+    int target = -1;
+    bool previous = false;
+    for (uint i = 0; i < inputs.Length; i++) {
+        auto sample = inputs[i];
+        int time = int(sample["timeMs"]);
+        bool active = Analysis_InputOn(sample, brake);
+        bool onset = active && !previous;
+        previous = active;
+        if (time < 0 || !onset) continue;
+        if (forward && time > now) { target = time; break; }
+        if (!forward && time < now) target = time;
+    }
+    if (target >= 0) {
+        Ctl_SetPaused(ghost, true);
+        Ctl_Seek(ghost, uint(target));
+    }
+}
+
+void Analysis_DrawLoop(PluginGhost@ ghost, int now) {
+    string label = analysisLoopEnabled ? "Loop ON" : "A/B loop";
+    if (UI::Button(label + "##analysis-loop")) UI::OpenPopup("analysis-loop-popup");
+    if (!UI::BeginPopup("analysis-loop-popup")) return;
+    string start = analysisLoopStart < 0 ? "—" : FormatTime(uint(analysisLoopStart));
+    string end = analysisLoopEnd < 0 ? "—" : FormatTime(uint(analysisLoopEnd));
+    UI::Text("A " + start + "     B " + end);
+    if (UI::Button("Set A at playhead")) {
+        analysisLoopStart = now;
+        if (analysisLoopEnd < now + 100) analysisLoopEnd = -1;
+        analysisLoopEnabled = false;
+    }
+    UI::BeginDisabled(analysisLoopStart < 0 || now < analysisLoopStart + 100);
+    if (UI::Button("Set B at playhead")) analysisLoopEnd = now;
+    UI::EndDisabled();
+    UI::BeginDisabled(analysisLoopStart < 0 || analysisLoopEnd < 0);
+    if (UI::Button(analysisLoopEnabled ? "Stop loop" : "Play loop")) {
+        analysisLoopEnabled = !analysisLoopEnabled;
+        if (analysisLoopEnabled) {
+            Ctl_Seek(ghost, uint(analysisLoopStart));
+            Ctl_SetPaused(ghost, false);
+        }
+        UI::CloseCurrentPopup();
+    }
+    UI::EndDisabled();
+    UI::SameLine();
+    UI::BeginDisabled(analysisLoopStart < 0);
+    if (UI::Button("Clear")) Analysis_ResetLoop();
+    UI::EndDisabled();
+    UI::EndPopup();
+}
+
+void Analysis_DrawCompare(PluginGhost@ ghost) {
+    vec2 anchor = UI::GetCursorScreenPos();
+    if (UI::Button("Compare splits")) UI::OpenPopup("analysis-compare-popup");
+    // Selecting the reference expands the popup. Keep its bottom above the scrubber.
+    UI::SetNextWindowPos(int(anchor.x), int(anchor.y - 5.0f), UI::Cond::Always, 0, 1);
+    if (!UI::BeginPopup("analysis-compare-popup")) return;
+    auto members = Lock_Members();
+    if (analysisReference is ghost || members.FindByRef(analysisReference) < 0) @analysisReference = null;
+    string preview = analysisReference is null ? "Choose a reference ghost" : analysisReference.DisplayName();
+    if (UI::BeginCombo("##analysis-reference", preview)) {
+        for (uint i = 0; i < members.Length; i++) {
+            auto other = members[i];
+            if (other is ghost || other.raceTime == 0 || other.raceTime == 0xffffffff) continue;
+            if (UI::Selectable(other.DisplayName() + "  " + FormatTime(other.raceTime) + "##compare" + i,
+                other is analysisReference)) @analysisReference = other;
+        }
+        UI::EndCombo();
+    }
+    if (analysisReference !is null) {
+        auto result = GhostResult(ghost.ghost);
+        auto baseline = GhostResult(analysisReference.ghost);
+        if (result !is null && baseline !is null && result.Checkpoints.Length > 0
+            && result.Checkpoints.Length == baseline.Checkpoints.Length) {
+            bool expanded = result.Checkpoints.Length > 8;
+            if (expanded) UI::BeginChild("##split-list", vec2(0, 180), false);
+            for (uint i = 0; i < result.Checkpoints.Length; i++) {
+                int time = result.Checkpoints[i];
+                int otherTime = baseline.Checkpoints[i];
+                if (time <= 0 || otherTime <= 0 || uint(time) >= ghost.raceTime || uint(otherTime) >= analysisReference.raceTime) continue;
+                Analysis_DrawSplit(ghost, "CP " + (i + 1), time, otherTime);
+            }
+            if (expanded) UI::EndChild();
+        } else {
+            UI::TextDisabled("Matching checkpoint times unavailable");
+        }
+        Analysis_DrawSplit(ghost, "Finish", int(ghost.raceTime), int(analysisReference.raceTime));
+        UI::Separator();
+        Analysis_DrawInputSnapshot(ghost);
+        Analysis_DrawInputSnapshot(analysisReference);
+    }
+    UI::EndPopup();
+}
+
+void Analysis_DrawInputSnapshot(PluginGhost@ ghost) {
+    int timeMs = RecordedInputTime(ghost);
+    if (timeMs < 0 || uint(timeMs) > ghost.raceTime) return;
+    UI::Text(ghost.DisplayName() + "    " + FormatTime(uint(timeMs)));
+    auto run = FindRecordedInputRun(ghost);
+    auto input = run is null ? null : RecordedSampleAt(run, timeMs);
+    if (input is null) {
+        UI::TextDisabled("Recorded inputs unavailable at this time");
+        return;
+    }
+    int steer = int(Math::Round(Math::Clamp(float(input["steer"]), -1.0f, 1.0f) * 100.0f));
+    int throttle = int(Math::Round(Math::Clamp(float(input["throttle"]), 0.0f, 1.0f) * 100.0f));
+    int brake = int(Math::Round(Math::Clamp(float(input["brake"]), 0.0f, 1.0f) * 100.0f));
+    string steering = steer == 0 ? "Centered" : (steer < 0 ? "Left " : "Right ") + int(Math::Abs(steer)) + "%";
+    UI::Text(steering + "    Throttle " + throttle + "%    Brake " + brake + "%");
+}
+
+void Analysis_DrawSplit(PluginGhost@ ghost, const string &in label, int time, int referenceTime) {
+    int gap = time - referenceTime;
+    string delta = (gap < 0 ? "-" : "+") + FormatTime(uint(Math::Abs(gap)));
+    if (UI::Button(label)) {
+        // Checkpoint comparison needs independently held clocks.
+        analysisLoopEnabled = false;
+        Lock_Set(false);
+        TimeCtl_SetPaused(ghost, true);
+        TimeCtl_SetPaused(analysisReference, true);
+        TimeCtl_Seek(ghost, uint(time));
+        TimeCtl_Seek(analysisReference, uint(referenceTime));
+        UI::CloseCurrentPopup();
+    }
+    UI::SameLine();
+    UI::Text(FormatTime(uint(time)) + "    " + delta);
+}
+
+void Analysis_DrawControls(PluginGhost@ ghost, int now) {
+    UI::BeginDisabled(now < 0 || !TimeCtl_Available() || ghost.raceTime == 0 || ghost.raceTime == 0xffffffff);
+    Analysis_DrawLoop(ghost, now);
+    UI::SameLine();
+    Analysis_DrawCompare(ghost);
+    UI::SameLine();
+    if (UI::Button("Jump to input")) UI::OpenPopup("analysis-input-popup");
+    if (UI::BeginPopup("analysis-input-popup")) {
+        auto run = FindRecordedInputRun(ghost);
+        if (run is null) UI::TextDisabled("Recorded inputs unavailable for this ghost");
+        else {
+            if (UI::MenuItem("Previous brake press")) Analysis_JumpInput(ghost, run, now, true, false);
+            if (UI::MenuItem("Next brake press")) Analysis_JumpInput(ghost, run, now, true, true);
+            if (UI::MenuItem("Previous throttle lift")) Analysis_JumpInput(ghost, run, now, false, false);
+            if (UI::MenuItem("Next throttle lift")) Analysis_JumpInput(ghost, run, now, false, true);
+        }
+        UI::EndPopup();
+    }
+    UI::EndDisabled();
+}
+#endif

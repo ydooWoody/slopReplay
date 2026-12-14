@@ -1,0 +1,280 @@
+#if MP4 || TURBO
+string recordedInputsMap;
+Json::Value@ recordedInputRuns;
+uint64 recordedInputsLastCheck;
+bool recordedInputsChecked;
+int64 recordedLocalModified = -1;
+dictionary recordedDecodedFiles;
+array<Json::Value@> recordedDecodedRuns;
+uint recordedInputRevision;
+
+bool ValidRecordedMapUid(const string &in uid) {
+    if (uid.Length == 0 || uid.Length > 64) return false;
+    for (uint i = 0; i < uint(uid.Length); i++) {
+        uint8 c = uid[i];
+        if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+            || c == 45 || c == 95)) return false;
+    }
+    return true;
+}
+
+void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, const string &in login) {
+    if (ghost is null || FindRecordedInputRun(ghost) !is null) return;
+    string uid = CurrentMapUid();
+    if (!ValidRecordedMapUid(uid)) return;
+    string downloadUrl = url;
+#if TURBO
+    // Friends records carry <record id>:Url:<download URL> for GhostRetrieve.
+    if (url.Length > 41 && url.SubStr(36, 5) == ":Url:") downloadUrl = url.SubStr(41);
+#endif
+    if (!(downloadUrl.StartsWith("https://") || downloadUrl.StartsWith("http://"))) return;
+
+    // Key by URL to keep retries and repeated loads attached to the same decoded payload.
+    string token = Crypto::MD5(downloadUrl);
+    string folder = IO::FromStorageFolder("incoming-replays/" + uid);
+    string target = folder + "/" + token + ".Replay.Gbx";
+    ghost.recordedLeaderboardLogin = login;
+    ghost.recordedLeaderboardPath = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
+    if (IO::FileExists(ghost.recordedLeaderboardPath) || IO::FileExists(target)) return;
+
+    auto request = Net::HttpGet(downloadUrl);
+    if (request is null) return;
+    uint64 deadline = Time::Now + 20000;
+    while (!request.Finished() && Time::Now < deadline && CurrentMapUid() == uid
+        && request.ProgressDownload() <= 33554432) yield();
+    if (!request.Finished()) {
+        request.Cancel();
+        return;
+    }
+    if (CurrentMapUid() != uid) return;
+    if (request.ResponseCode() != 200 || request.ProgressDownload() > 33554432) {
+        trace("slopReplay++: replay download unavailable (HTTP " + request.ResponseCode() + ")");
+        return;
+    }
+    try {
+        IO::CreateFolder(folder);
+        request.SaveToFile(target + ".partial");
+        IO::Move(target + ".partial", target);
+    } catch {
+        warn("slopReplay++: unable to cache the leaderboard replay");
+    }
+}
+
+Json::Value@ FindRecordedInputRun(PluginGhost@ ghost) {
+    string mapUid = CurrentMapUid();
+    if (!ValidRecordedMapUid(mapUid)) return null;
+    if (ghost.recordedLeaderboardPath.Length > 0) {
+        if (ghost.recordedLeaderboardRuns is null && Time::Now >= ghost.recordedLeaderboardNextCheck) {
+            ghost.recordedLeaderboardNextCheck = Time::Now + 1000;
+            if (IO::FileExists(ghost.recordedLeaderboardPath)) {
+                try {
+                    @ghost.recordedLeaderboardRuns = Json::FromFile(ghost.recordedLeaderboardPath);
+                    recordedInputRevision++;
+                } catch {
+                    warn("slopReplay++: unable to read the leaderboard input cache");
+                }
+            }
+        }
+        auto downloaded = MatchRecordedRun(ghost, ghost.recordedLeaderboardRuns, ghost.recordedLeaderboardLogin);
+        if (downloaded !is null) return downloaded;
+    }
+    if (mapUid != recordedInputsMap) {
+        recordedInputsMap = mapUid;
+        @recordedInputRuns = null;
+        recordedInputsChecked = false;
+        recordedLocalModified = -1;
+        recordedDecodedFiles.DeleteAll();
+        recordedDecodedRuns.Resize(0);
+        recordedInputRevision++;
+    }
+    if (!recordedInputsChecked || Time::Now - recordedInputsLastCheck >= 5000) {
+        recordedInputsChecked = true;
+        recordedInputsLastCheck = Time::Now;
+        string path = IO::FromStorageFolder("recorded-inputs/" + mapUid + ".json");
+        if (IO::FileExists(path)) {
+            try {
+                int64 modified = IO::FileModifiedTime(path);
+                if (recordedInputRuns is null || modified != recordedLocalModified) {
+                    auto runs = Json::FromFile(path);
+                    if (runs !is null && runs.GetType() == Json::Type::Array) {
+                        @recordedInputRuns = runs;
+                        recordedLocalModified = modified;
+                        recordedInputRevision++;
+                    }
+                }
+            } catch {
+                warn("slopReplay++: unable to read local recorded-input cache");
+            }
+        } else {
+            @recordedInputRuns = null;
+        }
+        string folder = IO::FromStorageFolder("leaderboard-inputs/" + mapUid);
+        if (IO::FolderExists(folder)) {
+            auto files = IO::IndexFolder(folder, false);
+            for (uint i = 0; i < files.Length; i++) {
+                string file = files[i];
+                if (!file.EndsWith(".json") || recordedDecodedFiles.Exists(file)) continue;
+                // Stable cache filenames contain the 32-character hash of the source URL.
+                int slash = file.Replace("\\", "/").LastIndexOf("/");
+                if (int(file.Length) - slash - 1 != 37) continue;
+                try {
+                    auto runs = Json::FromFile(file);
+                    if (runs !is null && runs.GetType() == Json::Type::Array) {
+                        recordedDecodedFiles.Set(file, true);
+                        if (runs.Length > 0) recordedDecodedRuns.InsertLast(runs);
+                        recordedInputRevision++;
+                    }
+                } catch {
+                    warn("slopReplay++: unable to read cached leaderboard replay");
+                }
+            }
+        }
+    }
+    auto local = MatchRecordedRun(ghost, recordedInputRuns);
+    if (local !is null) return local;
+    Json::Value@ recovered;
+    for (uint i = 0; i < recordedDecodedRuns.Length; i++) {
+        auto candidate = MatchRecordedRun(ghost, recordedDecodedRuns[i]);
+        if (candidate is null) continue;
+        if (recovered !is null) return null;
+        @recovered = candidate;
+    }
+    return recovered;
+}
+
+string RecordedDriverName(const string &in name) {
+    string plain = Text::StripFormatCodes(name).Trim().ToLower();
+    // Some replay nicknames start with a UTF-8 byte order mark.
+    if (plain.Length >= 3 && plain[0] == 239 && plain[1] == 187 && plain[2] == 191) plain = plain.SubStr(3).Trim();
+    return plain;
+}
+
+Json::Value@ MatchRecordedRun(PluginGhost@ ghost, Json::Value@ runs, const string &in knownLogin = "") {
+    if (runs is null || runs.GetType() != Json::Type::Array) return null;
+    string nickname = RecordedDriverName(ghost.nickname);
+    string login = knownLogin.Length > 0 ? knownLogin : (ghost.ctn is null ? "" : ghost.ctn.GhostLogin);
+    Json::Value@ match;
+    for (uint i = 0; i < runs.Length; i++) {
+        auto run = runs[i];
+        if (uint(run["timeMs"]) != ghost.raceTime) continue;
+        string recordedLogin = string(run["login"]);
+        string recordedName = string(run["nickname"]);
+        bool sameDriver = login.Length > 0 && recordedLogin.Length > 0
+            ? login == recordedLogin
+            : nickname.Length > 0 && nickname == RecordedDriverName(recordedName);
+        if (!sameDriver) continue;
+        if (match !is null) return null; // Ambiguous same-driver finish time.
+        @match = run;
+    }
+    return match;
+}
+
+const int RecordedTraceBins = 160;
+PluginGhost@ recordedTraceGhost;
+uint recordedTraceRevision;
+array<float> recordedTraceLeft(RecordedTraceBins);
+array<float> recordedTraceRight(RecordedTraceBins);
+array<float> recordedTraceBrake(RecordedTraceBins);
+
+void BuildRecordedInputTrace(Json::Value@ run, int duration) {
+    for (int i = 0; i < RecordedTraceBins; i++) {
+        recordedTraceLeft[i] = 0;
+        recordedTraceRight[i] = 0;
+        recordedTraceBrake[i] = 0;
+    }
+    auto events = run["inputs"];
+    for (uint i = 0; i < events.Length; i++) {
+        auto sample = events[i];
+        int start = Math::Clamp(int(sample["timeMs"]), 0, duration);
+        int end = i + 1 < events.Length ? Math::Min(duration, int(events[i + 1]["timeMs"])) : duration;
+        if (end <= start) continue;
+        int first = int(int64(start) * RecordedTraceBins / duration);
+        int last = int(int64(end - 1) * RecordedTraceBins / duration);
+        float steer = Math::Clamp(float(sample["steer"]), -1.0f, 1.0f);
+        float brake = Math::Clamp(float(sample["brake"]), 0.0f, 1.0f);
+        for (int bin = first; bin <= last; bin++) {
+            recordedTraceLeft[bin] = Math::Max(recordedTraceLeft[bin], -steer);
+            recordedTraceRight[bin] = Math::Max(recordedTraceRight[bin], steer);
+            recordedTraceBrake[bin] = Math::Max(recordedTraceBrake[bin], brake);
+        }
+    }
+}
+
+void DrawRecordedInputTrace(PluginGhost@ ghost, Json::Value@ run, int timeMs) {
+    if (!S_ShowRecordedInputTrace) return;
+    int duration = int(run["timeMs"]);
+    if (duration <= 0) return;
+    if (ghost !is recordedTraceGhost || recordedTraceRevision != recordedInputRevision) {
+        @recordedTraceGhost = ghost;
+        recordedTraceRevision = recordedInputRevision;
+        BuildRecordedInputTrace(run, duration);
+    }
+
+    vec2 pos = UI::GetCursorScreenPos();
+    float width = UI::GetContentRegionAvail().x;
+    const float height = 26.0f;
+    float step = width / float(RecordedTraceBins);
+    float center = pos.y + 10;
+    UI::Dummy(vec2(width, height));
+    auto draw = UI::GetWindowDrawList();
+    draw.AddRectFilled(vec4(pos.x, pos.y, width, height), vec4(0.08f, 0.13f, 0.21f, 0.94f), 4);
+    draw.AddLine(vec2(pos.x, center), vec2(pos.x + width, center), vec4(0.46f, 0.54f, 0.66f, 1));
+    for (int i = 0; i < RecordedTraceBins; i++) {
+        float x = pos.x + float(i) * step;
+        float right = recordedTraceRight[i] * 9.0f;
+        float left = recordedTraceLeft[i] * 9.0f;
+        if (right > 0) draw.AddRectFilled(vec4(x, center - right, step, right), vec4(0.29f, 0.66f, 1, 1));
+        if (left > 0) draw.AddRectFilled(vec4(x, center, step, left), vec4(0.29f, 0.66f, 1, 1));
+        if (recordedTraceBrake[i] > 0)
+            draw.AddRectFilled(vec4(x, pos.y + 20, step, 5), vec4(1, 0.39f, 0.35f, 0.45f + recordedTraceBrake[i] * 0.55f));
+    }
+    float cursor = pos.x + width * Math::Clamp(float(timeMs) / float(duration), 0.0f, 1.0f);
+    if (analysisLoopStart >= 0 && analysisLoopEnd > analysisLoopStart) {
+        float left = pos.x + width * Math::Clamp(float(analysisLoopStart) / float(duration), 0.0f, 1.0f);
+        float right = pos.x + width * Math::Clamp(float(analysisLoopEnd) / float(duration), 0.0f, 1.0f);
+        draw.AddRectFilled(vec4(left, pos.y, right - left, height), vec4(0.92f, 0.71f, 0.33f, 0.18f));
+        draw.AddLine(vec2(left, pos.y), vec2(left, pos.y + height), vec4(1, 0.78f, 0.39f, 1), 2);
+        draw.AddLine(vec2(right, pos.y), vec2(right, pos.y + height), vec4(1, 0.78f, 0.39f, 1), 2);
+    }
+    draw.AddLine(vec2(cursor, pos.y), vec2(cursor, pos.y + height), vec4(1, 1, 1, 1), 2);
+    AddSimpleTooltip("Blue above center: right steering. Blue below: left steering. Red: braking. Use the slider above to seek.");
+}
+
+Json::Value@ RecordedSampleAt(Json::Value@ run, int timeMs) {
+    return RecordedEntryAt(run["inputs"], timeMs);
+}
+
+Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs) {
+    if (events is null || events.GetType() != Json::Type::Array) return null;
+    uint low = 0, high = events.Length;
+    while (low < high) {
+        uint middle = low + (high - low) / 2;
+        if (int(events[middle]["timeMs"]) <= timeMs) low = middle + 1;
+        else high = middle;
+    }
+    return low == 0 ? null : events[low - 1];
+}
+
+void DrawRecordedInputRun(PluginGhost@ ghost, Json::Value@ run, int timeMs) {
+    float steering = 0, throttle = 0, brake = 0;
+    auto sample = RecordedSampleAt(run, timeMs);
+    if (sample !is null) {
+        steering = float(sample["steer"]);
+        throttle = float(sample["throttle"]);
+        brake = float(sample["brake"]);
+    }
+
+    auto spikes = run["spikes"];
+    uint second = uint(timeMs) / 1000;
+    string label = "Recorded inputs";
+#if MP4
+    bool showSpikes = S_ShowSteeringSpikes;
+#else
+    bool showSpikes = true;
+#endif
+    if (showSpikes && second < spikes.Length) label += "     Steering spikes this second: " + int(spikes[second]);
+    UI::Text(label);
+    DrawRecordedInputTrace(ghost, run, timeMs);
+    DrawGhostInputPanel(steering, throttle, brake);
+}
+#endif

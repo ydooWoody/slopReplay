@@ -1,0 +1,31 @@
+[meta]
+name     = "slopReplay++"
+author   = "XertroV"
+category = "Utilities"
+version  = "1.0.0-rc.1"
+
+[script]
+#__DEFINES__
+module = "Ghosts2"
+exports = ["Exports.as"]
+timeout = 5000
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

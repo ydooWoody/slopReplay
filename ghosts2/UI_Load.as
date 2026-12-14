@@ -1,0 +1,152 @@
+// Load tab: replay file browser + "load my PB".
+
+void DrawLoadTab() {
+    auto rules = CurrentRules();
+    if (rules is null) UI::TextWrapped("\\$fc4No CTrackManiaRaceRules - loading needs a running TrackMania playground.");
+    bool canAdd = Race_CanAddGhosts();
+    // A warning, not a lock: the buttons stay live so a race this heuristic misjudges can still load ghosts.
+    if (rules !is null && !canAdd) UI::TextWrapped("\\$fc4Adding ghosts will probably fail: " + ClassicRaceHint + ".");
+
+    UI::BeginDisabled(rules is null || g_busy);
+    if (UI::Button(Icons::Download + " Load my PB")) Load_PersonalBest();
+    UI::EndDisabled();
+    AddSimpleTooltip("ScoreMgr.Map_GetRecordGhost(localUser, mapUid, \"\")");
+    UI::SameLine();
+    if (g_busy) UI::Text("\\$fc4working ...");
+    else UI::Text("\\$888" + g_status);
+
+    // Medal ghosts (Nadeo campaign maps; TMX maps have none - failures notify via SetStatus).
+    UI::BeginDisabled(rules is null || g_busy);
+    if (UI::Button(Icons::Trophy + " Load author ghost")) Load_Medal(4);
+    UI::SameLine();
+    if (UI::Button("Gold")) Load_Medal(3);
+    UI::SameLine();
+    if (UI::Button("Silver")) Load_Medal(2);
+    UI::SameLine();
+    if (UI::Button("Bronze")) Load_Medal(1);
+    UI::EndDisabled();
+    AddSimpleTooltip("ScoreMgr.Map_GetMultiAsyncLevelRecordGhost(mapUid, \\\"\\\", level 4/3/2/1 = author/gold/silver/bronze)");
+
+    UI::Separator();
+    DrawLeaderboardSection(rules);
+    UI::Separator();
+
+    if (!g_browseInit) Browse_Refresh();
+    else Browse_RefreshFileInfoIfStale();
+
+    if (UI::Button(Icons::Refresh + "##refresh")) Browse_Refresh();
+    UI::SameLine();
+    UI::BeginDisabled(ParentDir(g_browseDir).Length == 0);
+    if (UI::Button(Icons::LevelUp + " Up")) Browse_Goto(ParentDir(g_browseDir));
+    UI::EndDisabled();
+    UI::SameLine();
+    if (UI::Button(Icons::Home + " Replays")) Browse_Goto(DefaultReplaysFolder());
+    AddSimpleTooltip(ReplaysFolderHint);
+    UI::SameLine();
+    UI::SetNextItemWidth(UI::GetContentRegionAvail().x);
+    bool changed = false;
+    string typed = UI::InputText("##g2-dir", g_browseDir, changed, UI::InputTextFlags::EnterReturnsTrue);
+    if (changed) Browse_Goto(typed);
+
+    if (!UI::BeginChild("g2-browse", vec2(0, 0))) {
+        UI::EndChild();
+        return;
+    }
+    for (uint i = 0; i < g_browseDirs.Length; i++) {
+        string dirName = i < g_browseDirNames.Length ? g_browseDirNames[i] : BaseName(g_browseDirs[i]);
+        if (UI::Selectable(Icons::FolderOpen + " " + dirName + "##d" + i, false)) {
+            Browse_Goto(g_browseDirs[i]);
+            break;
+        }
+    }
+    UI::BeginDisabled(rules is null || g_busy);
+    // Only the rows on screen are drawn. A replays folder runs to a few hundred entries (187 in Autosaves
+    // here) and this callback runs at frame rate, so drawing every row cost about a millisecond a frame for
+    // rows nobody could see.
+    UI::ListClipper clip(g_browseFiles.Length);
+    while (clip.Step()) {
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; r++) {
+            uint i = uint(r);
+            // A replay the game's index says belongs to another map: it would drive a line that does not fit
+            // this track, so it is refused (unless the setting allows it) and says so here rather than at
+            // the click. The metadata arrays are rebuilt with the listing, but stay defensive about lengths.
+            bool foreign = i < g_browseFileForeign.Length && g_browseFileForeign[i];
+            string who = i < g_browseFileWho.Length ? g_browseFileWho[i] : "";
+            UI::PushID("f" + i);
+            UI::BeginDisabled(foreign && !S_AllowOtherMapGhosts);
+            if (UI::Button(Icons::PlusCircle + "##load")) Load_ReplayFile(g_browseFiles[i]);
+            UI::EndDisabled();
+            // Built only when the row is actually hovered: AddSimpleTooltip returns immediately if it is
+            // not, but AngelScript still evaluates the argument, so the concatenation happened for every
+            // drawn row every frame and was thrown away.
+            if (UI::IsItemHovered()) {
+                AddSimpleTooltip(foreign
+                    ? "Driven on a different map. Loading -> \"Allow ghosts from other maps\" to load it anyway."
+                    : "DataFileMgr.Replay_Load(" + g_browseFiles[i] + ")");
+            }
+            UI::SameLine();
+            UI::AlignTextToFramePadding();
+            UI::Text((foreign ? "\\$888" : "") + (i < g_browseFileNames.Length ? g_browseFileNames[i] : BaseName(g_browseFiles[i])));
+            if (who.Length > 0 || foreign) {
+                UI::SameLine();
+                UI::Text("\\$888" + who + (foreign ? "  \\$fc4[another map]" : ""));
+            }
+            UI::PopID();
+        }
+    }
+    UI::EndDisabled();
+    if (g_browseDirs.Length == 0 && g_browseFiles.Length == 0) UI::TextDisabled("(nothing here)");
+    UI::EndChild();
+}
+
+// Leaderboard records -> ghost download -> RaceGhost_Add (flow credited to FortTM, see Leaderboard.as).
+void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
+    // First draws for this map: fetch its board by itself (the cache was dropped on the map change).
+    if (rules !is null && CurrentMapUid().Length > 0 && Lb_WantAutoFetch()) Lb_AutoFetch();
+    UI::AlignTextToFramePadding();
+    UI::Text(LbIsZoned ? "Leaderboard (" + Lb_Zone() + ")" : "Map records");
+    UI::SameLine();
+    UI::BeginDisabled(rules is null || g_lbBusy);
+    if (UI::Button(Icons::Globe + " Fetch")) Lb_Fetch(0);
+    AddSimpleTooltip(LbIsZoned ? "Fetch records for this map and campaign" : "Fetch records for this map");
+    // Turbo's board is a single local table: paging controls there would only ever refetch the same rows.
+    if (LbIsZoned) {
+        UI::SameLine();
+        uint count = Math::Clamp(S_LeaderboardCount, 1, 100);
+        UI::BeginDisabled(g_lbOffset == 0 || g_lbEntries.Length == 0);
+        if (UI::Button(Icons::ChevronLeft + "##lb-prev")) Lb_Fetch(g_lbOffset >= count ? g_lbOffset - count : 0);
+        UI::EndDisabled();
+        UI::SameLine();
+        UI::BeginDisabled(g_lbEntries.Length < count);
+        if (UI::Button(Icons::ChevronRight + "##lb-next")) Lb_Fetch(g_lbOffset + count);
+        UI::EndDisabled();
+    }
+    UI::EndDisabled();
+    UI::SameLine();
+    UI::Text("\\$888" + (g_lbBusy ? "fetching ..." : g_lbStatus));
+
+    if (g_lbEntries.Length == 0) return;
+    bool stale = g_lbMapUid != CurrentMapUid();
+    if (stale) UI::Text("\\$fc4Fetched for another map - fetch again.");
+    if (UI::BeginTable("g2-lb", 4, UI::TableFlags::SizingFixedFit | UI::TableFlags::RowBg)) {
+        UI::TableSetupColumn("#", UI::TableColumnFlags::WidthFixed, 40);
+        UI::TableSetupColumn("Name", UI::TableColumnFlags::WidthFixed, 200);
+        UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 80);
+        UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed, 40);
+        UI::TableHeadersRow();
+        for (uint i = 0; i < g_lbEntries.Length; i++) {
+            auto e = g_lbEntries[i];
+            UI::TableNextRow();
+            UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text("" + e.rank);
+            UI::TableNextColumn(); UI::Text(e.name.Length > 0 ? e.name : e.login);
+            UI::TableNextColumn(); UI::Text(FormatTime(e.score));
+            UI::TableNextColumn();
+            UI::BeginDisabled(stale || g_busy || rules is null || e.url.Length == 0);
+            if (UI::Button(Icons::PlusCircle + "##lb" + i)) Lb_Load(e.rank);
+            UI::EndDisabled();
+            AddSimpleTooltip("Add this ghost and retrieve its recorded inputs when available");
+        }
+        UI::EndTable();
+    }
+}
+
