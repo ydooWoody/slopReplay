@@ -446,6 +446,7 @@ void Ghosts_Update() {
         }
     }
 
+    if (raceInstIds !is null) Ghosts_DropReplacedAdopted(raceInstIds);
     if (!S_AutoReAdd) return;
     for (uint i = 0; i < g_ghosts.Length; i++) {
         auto pg = g_ghosts[i];
@@ -466,6 +467,24 @@ void Ghosts_Update() {
         // no Ghosts_RequestSpawnForAdd() here: this fires when the mode wiped our ghosts, and its own
         // phase change respawns the player anyway - restarting from here would fight the mode script.
         if (Ghosts_PushToRace(pg)) trace("re-added ghost '" + pg.nickname + "' (inst " + pg.instId + ")");
+    }
+}
+
+// Campaign modes can replace an engine-added ghost with a new instance of the
+// same replay. Re-adding the old instance each time leaves extra copies in the race.
+void Ghosts_DropReplacedAdopted(const array<uint>@ raceInstIds) {
+    for (int i = int(g_ghosts.Length) - 1; i >= 0; i--) {
+        auto old = g_ghosts[uint(i)];
+        if (!old.adopted || old.inRace || raceInstIds.Find(old.instId) >= 0 || old.ghost is null) continue;
+        for (uint j = 0; j < g_ghosts.Length; j++) {
+            auto replacement = g_ghosts[j];
+            if (replacement.ghost !is old.ghost || replacement.offsetMs != old.offsetMs
+                || raceInstIds.Find(replacement.instId) < 0) continue;
+            if (g_scrubGhost is old) Scrubber_Open(replacement);
+            TimeCtl_Release(old);
+            g_ghosts.RemoveAt(uint(i));
+            break;
+        }
     }
 }
 
