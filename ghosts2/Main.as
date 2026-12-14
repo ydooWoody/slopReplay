@@ -10,7 +10,10 @@ void Main() {
     trace("slopReplay++ loaded");
     g_lockAll = S_ScrubLockDefault;
 #if TURBO
-    if (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)) S_TurboSpectateCam = "Cam 1";
+    if (S_TurboSpectateCam.Length == 0 || (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)))
+        S_TurboSpectateCam = "Cam 1";
+#else
+    if (S_SpectateCameraType > 2) S_SpectateCameraType = 1;
 #endif
 #if DEV
     S_ShowWindow = true;  // dev builds: always start with the window open (agents cannot click the plugin menu)
@@ -19,6 +22,7 @@ void Main() {
 
 void Update(float dt) {
     Ghosts_Update();
+    SavedReplays_UpdateFollow();
     AutoLoad_Update();
     TimeCtl_Update(dt);
 #if TURBO
@@ -80,6 +84,7 @@ void RenderInterface() {
         if (UI::BeginTabItem("Ghosts", TabFlags("ghosts"))) { DrawGhostsTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("Playback", TabFlags("playback"))) { DrawPlaybackTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("Load", TabFlags("load"))) { DrawLoadTab(); UI::EndTabItem(); }
+        if (UI::BeginTabItem("Saved replays", TabFlags("saved"))) { DrawSavedReplaysTab(); UI::EndTabItem(); }
         if (UI::BeginTabItem("State", TabFlags("state"))) { DrawStateTab(); UI::EndTabItem(); }
         UI::EndTabBar();
         if (g_selectTabFrames > 0 && --g_selectTabFrames == 0) g_selectTab = "";

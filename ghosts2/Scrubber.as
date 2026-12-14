@@ -218,8 +218,7 @@ void DrawScrubberWindow() {
             auto kinds = CamTarget_TurboCameraChoices();
             for (uint i = 0; i < kinds.Length; i++) {
                 string kind = kinds[i];
-                string label = kind.Length == 0 ? "Automatic (game camera)" : kind;
-                if (UI::MenuItem(label, "", S_TurboSpectateCam == kind)) {
+                if (UI::MenuItem(kind, "", S_TurboSpectateCam == kind)) {
                     S_TurboSpectateCam = kind;
                     if (!g_specActive && CamTarget_GhostHasVis(pg)) Spectate_Start(pg.instId);
                     CamTarget_SetTurboCamKind(kind);
@@ -237,7 +236,7 @@ void DrawScrubberWindow() {
                 if (UI::MenuItem(Spectate_CameraLabel(type), "", S_SpectateCameraType == type))
                     Spectate_SetCameraType(type);
             }
-            const array<string> followLabels = {"Chase far", "Chase near", "Cockpit"};
+            const array<string> followLabels = {"Cam 1", "Cam 2", "Cam 3"};
             for (uint i = 0; i < followLabels.Length; i++) {
                 if (UI::MenuItem(followLabels[i], "", S_SpectateCameraType == 1 && S_SpectateFollowCam == i + 1)) {
                     S_SpectateFollowCam = i + 1;

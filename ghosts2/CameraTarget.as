@@ -192,11 +192,13 @@ array<string> CamTarget_TurboCameraChoices() {
         if (CamTarget_TurboCamIndex(TurboNumberedCameras[i]) >= 0)
             choices.InsertLast(TurboNumberedCameras[i]);
     }
-    if (S_ShowExperimentalChase && CamTarget_TurboCamIndex("Free") >= 0) {
-        choices.InsertLast(TurboGhostChase);
-        choices.InsertLast(TurboGhostChaseClose);
+    if (CamTarget_TurboCamIndex("Free") >= 0) {
+        choices.InsertLast("Free");
+        if (S_ShowExperimentalChase) {
+            choices.InsertLast(TurboGhostChase);
+            choices.InsertLast(TurboGhostChaseClose);
+        }
     }
-    choices.InsertLast("");
     return choices;
 }
 #endif

@@ -20,7 +20,7 @@ string S_UpdateLatestUrl = "";
 [Setting hidden]
 string S_UpdateNotifiedVersion = "";
 
-[Setting category="Loading" name="Replays folder" description="Blank = the game's own ghost folder: Replays on ManiaPlanet, the profile's MapsGhosts on Turbo."]
+[Setting category="Loading" name="Replays folder" description="Optional override. Saved replays scans the game's Replays folder by default, including Replays Enhanced subfolders."]
 string S_ReplaysFolder = "";
 
 [Setting category="Leaderboard" name="Zone" description="Leaderboard zone passed to MapLeaderBoard_GetPlayerList, e.g. World or a zone path"]
@@ -89,14 +89,14 @@ uint S_SpectateRespawnDelayMs = 1500;
 [Setting category="Spectate" name="Camera hook (classic race)" description="Hook the camera target resolver so the chase cam follows the spectated ghost in the classic campaign race too (the engine ignores SpectatorForcedTarget there)."]
 bool S_CameraHook = true;
 
-[Setting category="Spectate" name="Camera type" min=0 max=15 description="SpectatorForceCameraType: 0 replay (engine camera clip), 1 follow (chase cam), 2 free cam, 15 none (the game's own spectator camera controls apply). The scrubber's camera button cycles these."]
+[Setting category="Spectate" name="Camera type" min=0 max=2 description="0 is Replay, 1 uses Cam 1–3, and 2 is Free. The scrubber's Cam menu names each option."]
 uint S_SpectateCameraType = 0;
 
-[Setting category="Spectate" name="Follow camera" min=1 max=3 description="Vehicle camera used by the Follow spectator camera: 1 behind (far), 2 behind (close), 3 internal. The scrubber's Cam button cycles these."]
+[Setting category="Spectate" name="Follow camera" min=1 max=3 description="Numbered camera used while following a ghost. You can also select Cam 1, Cam 2 or Cam 3 from the scrubber."]
 uint S_SpectateFollowCam = 1;
 
 #if TURBO
-[Setting category="Spectate" name="Spectator camera" description="Which of the playground's own cameras follows the ghost. Turbo does not have MP4's SpectatorForceCameraType; it selects a camera out of CGameControlCameraMaster.ManagedCams, and which ones exist depends on the playground - the scrubber's camera button cycles the ones this map actually offers, including the free camera. Blank leaves the game's current choice alone."]
+[Setting category="Spectate" name="Spectator camera" description="Camera used while following a ghost. Use the scrubber's Cam menu to pick from the cameras available on this map."]
 string S_TurboSpectateCam = "Cam 1";
 [Setting category="Spectate" name="Show experimental chase cameras"]
 bool S_ShowExperimentalChase = false;
@@ -114,6 +114,14 @@ bool S_ShowDrivingHud = true;
 float S_DrivingHudX = 0.08f;
 [Setting category="Driving HUD" name="Vertical position" min=0 max=1 description="0 is the top edge and 1 is the bottom edge."]
 float S_DrivingHudY = 0.80f;
+[Setting category="Driving HUD" name="Size" min=0.6 max=1.5]
+float S_DrivingHudScale = 1.0f;
+[Setting category="Driving HUD" name="Active input" color]
+vec4 S_DrivingHudActive = vec4(1.0f, 0.2f, 0.6f, 1.0f);
+[Setting category="Driving HUD" name="Input outlines and arrows" color]
+vec4 S_DrivingHudOutline = vec4(0.97f, 0.98f, 1.0f, 1.0f);
+[Setting category="Driving HUD" name="Telemetry background" color]
+vec4 S_DrivingHudBackground = vec4(0.035f, 0.055f, 0.086f, 0.85f);
 [Setting category="Scrubber" name="Show recorded input trace" description="Show steering direction and braking over the full run beneath the scrubber."]
 bool S_ShowRecordedInputTrace = true;
 #endif

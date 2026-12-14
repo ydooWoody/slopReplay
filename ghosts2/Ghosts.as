@@ -155,10 +155,10 @@ bool Ghosts_AdoptList(CTrackManiaRaceRules@ rules, CTrackManiaRace@ race, uint16
         pg.offsetMs = uint(v & 0xffffffff);
         pg.displayAsPlayerBest = (flags & 0xffffffff) != 0;
         auto dfm = DataMgr();
-        if (dfm !is null) {
+        if (dfm !is null && pg.raceTime > 0 && pg.raceTime < 0x7fffffff) {
             for (uint j = 0; j < dfm.Ghosts.Length; j++) {
                 auto gs = dfm.Ghosts[j];
-                if (gs is null || string(gs.Nickname) != pg.nickname || ScriptGhostTime(gs) != pg.raceTime) continue;
+                if (!GhostScriptReady(gs) || ScriptGhostTime(gs) != pg.raceTime || string(gs.Nickname) != pg.nickname) continue;
                 @pg.ghost = gs;
                 pg.source = "race (DataMgr)";
                 break;
@@ -208,6 +208,7 @@ bool Ghosts_SameReplay(PluginGhost@ a, PluginGhost@ b) {
     if (a.offsetMs != b.offsetMs || a.raceTime != b.raceTime || a.raceTime == 0 || a.raceTime >= 0x7fffffff) return false;
     if (a.ghost !is null && a.ghost is b.ghost) return true;
     if (a.ctnPtr != 0 && a.ctnPtr == b.ctnPtr) return true;
+    if (LooksLikeGhostFile(a.source) && LooksLikeGhostFile(b.source) && a.source.ToLower() != b.source.ToLower()) return false;
     string aLogin = a.recordedLeaderboardLogin, bLogin = b.recordedLeaderboardLogin;
     if (aLogin.Length == 0 && a.ctn !is null) aLogin = a.ctn.GhostLogin;
     if (bLogin.Length == 0 && b.ctn !is null) bLogin = b.ctn.GhostLogin;

@@ -198,43 +198,83 @@ void Browse_Goto(const string &in dir) {
 
 // --- loading ---------------------------------------------------------------
 
-void Load_ReplayFile(const string &in path) {
+void Load_ReplayFile(const string &in path, bool reviewSaved = false) {
     if (g_busy) return;
-    startnew(CoroutineFuncUserdataString(Load_ReplayFileCoro), path);
+    LoadBegin();
+    startnew(CoroutineFuncUserdataString(Load_ReplayFileCoro), (reviewSaved ? "1" : "0") + path);
 }
 
-void Load_ReplayFileCoro(const string &in path) {
-    LoadBegin();
-    LoadReplayInner(path);
+void Load_ReplayFileCoro(const string &in request) {
+    LoadReplayInner(request.SubStr(1), request.StartsWith("1"));
     LoadEnd();
 }
 
-void LoadReplayInner(const string &in path) {
+void LoadReplayInner(const string &in path, bool reviewSaved) {
+    if (!LoadStillWanted()) return;
+    if (reviewSaved) {
+        auto header = SavedReplays_ReadHeader(path);
+        if (header is null || header.mapUid != g_loadForMapUid) {
+            SetStatus("This replay is unavailable or belongs to a different map. Refresh the list.", true, true);
+            return;
+        }
+    }
 #if TURBO
     // Turbo has no DataFileMgr.Replay_Load. CGameDataManagerScript.GhostRetrieve(url) is the whole loader:
     // it resolves ":Medal:<name>", ":Url:<http...>" and a plain path, and hands back a CGameGhostScript.
     auto dm = DataMgr();
     if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
+    string target = path;
+    string savedToken;
+    if (reviewSaved) {
+        savedToken = QueueSavedReplayFile(path);
+        if (savedToken.Length == 0) {
+            SetStatus("Could not read " + BaseName(path) + ".", true, true);
+            return;
+        }
+        target = TurboSavedReplayUrl(savedToken);
+        if (target.Length == 0) {
+            SetStatus("Start the bundled ReplayInputs helper for Turbo, then select the replay again.", true, true);
+            return;
+        }
+    }
     SetStatus("Loading " + BaseName(path) + " ...");
-    auto g = dm.GhostRetrieve(path);
+    auto g = dm.GhostRetrieve(target);
     if (g is null) {
+        if (reviewSaved) {
+            SetStatus("Turbo rejected " + BaseName(path) + ". Check that the ReplayInputs helper is running.", true, true);
+            return;
+        }
         // Every ghost file under a Turbo profile's MapsGhosts/ is a ~20-byte index stub, not ghost data, and
         // GhostRetrieve takes urls rather than file paths - so this is expected for those, and saying only
         // "found nothing" would send someone hunting for a bug that is not there.
+        if (path.ToLower().EndsWith(".replay.gbx")) {
+            SetStatus("Turbo could not open this local replay in the live race (" + tostring(dm.LatestResult) + ").", true, true);
+            return;
+        }
         SetStatus("Turbo will not load " + BaseName(path) + " (" + tostring(dm.LatestResult) + "). Its "
                   "MapsGhosts files are index stubs, not ghost data - use Map records, the medal buttons or "
                   "Load my PB instead.", true, true);
         return;
     }
-    uint deadline = Time::Now + 20000;
+    uint deadline = Time::Now + (reviewSaved ? 8000 : 20000);
     while (g.DataState == CGameGhostScript::EDataState::InProgress && Time::Now < deadline && LoadStillWanted()) yield();
     if (!LoadStillWanted()) { SetStatus("Load abandoned: you left the map before the ghost arrived."); return; }
     if (g.DataState != CGameGhostScript::EDataState::Ready) {
+        if (reviewSaved) {
+            SetStatus("Could not convert or load " + BaseName(path) + ". Check the ReplayInputs helper.", true, true);
+            return;
+        }
         SetStatus("GhostRetrieve returned " + tostring(g.DataState) + " for " + BaseName(path) + ".", true, true);
         return;
     }
-    if (Ghosts_Add(g, "replay") !is null) SetStatus("Added " + BaseName(path) + ".", true);
-    else SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
+    auto tracked = Ghosts_Add(g, path);
+    if (tracked !is null) {
+        if (reviewSaved) {
+            BindSavedReplayInputs(tracked, savedToken);
+            SavedReplays_Select(tracked);
+        }
+        SetStatus("Added " + BaseName(path) + ".", true);
+    } else SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
 #else
     auto rules = CurrentRules();
     if (rules is null) {
@@ -259,15 +299,26 @@ void LoadReplayInner(const string &in path) {
         return;
     }
     while (task.IsProcessing && LoadStillWanted()) yield();
-    if (!LoadStillWanted()) { SetStatus("Load abandoned: you left the map before the ghost arrived."); return; }
+    if (!LoadStillWanted()) {
+        dfm.TaskResult_Release(task.Id);
+        SetStatus("Load abandoned: you left the map before the ghost arrived.");
+        return;
+    }
 
     if (task.HasSucceeded) {
         uint added = 0;
+        PluginGhost@ first;
+        string savedToken = reviewSaved ? QueueSavedReplayFile(path) : "";
         for (uint i = 0; i < task.Ghosts.Length; i++) {
             auto g = task.Ghosts[i];
             if (g is null) continue;
-            if (Ghosts_Add(g, BaseName(path)) !is null) added++;
+            auto tracked = Ghosts_Add(g, path);
+            if (tracked is null) continue;
+            BindSavedReplayInputs(tracked, savedToken);
+            if (first is null) @first = tracked;
+            added++;
         }
+        if (reviewSaved) SavedReplays_Select(first);
         SetStatus("Loaded " + added + "/" + task.Ghosts.Length + " ghost(s) from " + BaseName(path), true);
     } else {
         SetStatus("Replay_Load failed: " + string(task.ErrorDescription), true, true);

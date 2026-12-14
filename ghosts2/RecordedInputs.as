@@ -18,6 +18,56 @@ bool ValidRecordedMapUid(const string &in uid) {
     return true;
 }
 
+string QueueSavedReplayFile(const string &in path) {
+    string uid = CurrentMapUid();
+    if (!ValidRecordedMapUid(uid)) return "";
+    try {
+        string token = "saved-" + Crypto::MD5(path + "|" + IO::FileModifiedTime(path));
+        string folder = IO::FromStorageFolder("incoming-replays/" + uid);
+        string target = folder + "/" + token + ".Replay.Gbx";
+        if (!IO::FileExists(target)) {
+            IO::CreateFolder(folder);
+            IO::Copy(path, target + ".partial");
+            IO::Move(target + ".partial", target);
+        }
+        return token;
+    } catch {
+        warn("slopReplay++: unable to queue the saved replay for input decoding");
+    }
+    return "";
+}
+
+void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token) {
+    if (token.Length == 0) return;
+    string cache = IO::FromStorageFolder("leaderboard-inputs/" + CurrentMapUid() + "/" + token + ".json");
+    if (ghost.recordedLeaderboardPath == cache) return;
+    @ghost.recordedLeaderboardRuns = null;
+    ghost.recordedLeaderboardNextCheck = 0;
+    ghost.recordedLeaderboardPath = cache;
+}
+
+#if TURBO
+string TurboSavedReplayUrl(const string &in token) {
+    string manifest = IO::FromStorageFolder("turbo-saved-replays.json");
+    if (!IO::FileExists(manifest)) return "";
+    try {
+        auto data = Json::FromFile(manifest);
+        string address = string(data["address"]);
+        const string local = "http://127.0.0.1:";
+        if (!address.StartsWith(local)) return "";
+        auto parts = address.SubStr(local.Length).Split("/");
+        if (parts.Length != 3 || parts[0].Length == 0 || parts[0].Length > 5
+            || parts[1].Length != 32 || parts[2].Length > 0 || !ValidRecordedMapUid(parts[1])) return "";
+        for (uint i = 0; i < parts[0].Length; i++) {
+            if (parts[0][i] < 48 || parts[0][i] > 57) return "";
+        }
+        return ":Url:" + address + CurrentMapUid() + "/" + token + ".Ghost.Gbx";
+    } catch {
+        return "";
+    }
+}
+#endif
+
 void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, const string &in login) {
     if (ghost is null || FindRecordedInputRun(ghost) !is null) return;
     string uid = CurrentMapUid();
@@ -77,6 +127,8 @@ Json::Value@ FindRecordedInputRun(PluginGhost@ ghost) {
         }
         auto downloaded = MatchRecordedRun(ghost, ghost.recordedLeaderboardRuns, ghost.recordedLeaderboardLogin);
         if (downloaded !is null) return downloaded;
+        // Different saved drives can have the same finish time, even under the same player's name.
+        if (LooksLikeGhostFile(ghost.source)) return null;
     }
     if (mapUid != recordedInputsMap) {
         recordedInputsMap = mapUid;

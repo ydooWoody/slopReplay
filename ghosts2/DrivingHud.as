@@ -70,7 +70,6 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
     if (!hud.hasInputs) hud.source = "Ghost inputs unavailable";
 }
 
-const vec4 HudPanel(0.035f, 0.055f, 0.086f, 0.85f);
 const vec4 HudText(0.97f, 0.98f, 1.0f, 1.0f);
 const vec4 HudMuted(0.68f, 0.76f, 0.85f, 1.0f);
 const vec4 HudGas(0.38f, 0.88f, 0.69f, 1.0f);
@@ -82,72 +81,78 @@ const float HudPadGap = 7;
 const float HudPadWidth = 260;
 const float HudPadHeight = HudPadWidth * 200.0f / 350.0f;
 const vec4 HudPadIdle(0.0f, 0.0f, 0.0f, 0.7f);
-const vec4 HudPadActive(1.0f, 0.2f, 0.6f, 1.0f);
 
-void DrivingHud_DrawAxis(UI::DrawList@ draw, const vec2 &in base, float reach, float halfHeight, float amount) {
+void DrivingHud_DrawAxis(UI::DrawList@ draw, const vec2 &in base, float reach, float halfHeight, float amount, float scale) {
     vec2 top = base - vec2(0, halfHeight), bottom = base + vec2(0, halfHeight);
     vec2 tip = base + vec2(reach, 0);
     draw.AddQuadFilled(top, bottom, tip, tip, HudPadIdle);
     if (amount > 0) {
-        draw.AddQuadFilled(top, Math::Lerp(top, tip, amount), Math::Lerp(bottom, tip, amount), bottom, HudPadActive);
+        draw.AddQuadFilled(top, Math::Lerp(top, tip, amount), Math::Lerp(bottom, tip, amount), bottom, S_DrivingHudActive);
         string percentage = int(Math::Round(amount * 100.0f)) + "%";
-        float x = reach < 0 ? base.x - 7.0f - percentage.Length * 9.0f : base.x + 7.0f;
-        draw.AddText(vec2(x, base.y - 9), HudText, percentage, null, 18);
+        float x = reach < 0 ? base.x - (7.0f + percentage.Length * 9.0f) * scale : base.x + 7.0f * scale;
+        draw.AddText(vec2(x, base.y - 9 * scale), S_DrivingHudOutline, percentage, null, 18 * scale);
     }
-    draw.AddTriangle(top, bottom, tip, HudText, 2.25f);
+    draw.AddTriangle(top, bottom, tip, S_DrivingHudOutline, 2.25f * scale);
 }
 
-void DrivingHud_DrawPedal(UI::DrawList@ draw, const vec2 &in pos, const vec2 &in size, const string &in arrow, float amount) {
+void DrivingHud_DrawPedal(UI::DrawList@ draw, const vec2 &in pos, const vec2 &in size, bool up, float amount, float scale) {
     vec4 bounds(pos.x, pos.y, size.x, size.y);
-    draw.AddRectFilled(bounds, HudPadIdle, 5);
+    draw.AddRectFilled(bounds, HudPadIdle, 5 * scale);
     if (amount > 0) {
         float filled = size.y * amount;
-        draw.AddRectFilled(vec4(pos.x, pos.y + size.y - filled, size.x, filled), HudPadActive, 5);
+        draw.AddRectFilled(vec4(pos.x, pos.y + size.y - filled, size.x, filled), S_DrivingHudActive, 5 * scale);
     }
-    draw.AddRect(bounds, HudText, 5, 2.25f);
-    draw.AddText(pos + size * 0.5f - vec2(8, 13), HudText, arrow, null, 26);
+    draw.AddRect(bounds, S_DrivingHudOutline, 5 * scale, 2.25f * scale);
+    vec2 center = pos + size * 0.5f;
+    float dy = (up ? 3.0f : -3.0f) * scale;
+    vec2 tip = center - vec2(0, dy);
+    draw.AddLine(center + vec2(-6 * scale, dy), tip, S_DrivingHudOutline, 2.25f * scale);
+    draw.AddLine(tip, center + vec2(6 * scale, dy), S_DrivingHudOutline, 2.25f * scale);
 }
 
 // The uniform gamepad layout from Miss's MIT-licensed Dashboard (codecat/tm-dashboard).
-void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample@ hud) {
-    float pedalWidth = HudPadWidth * 0.2f;
-    float pedalHeight = (HudPadHeight - HudPadGap) * 0.5f;
-    float wingWidth = (HudPadWidth - pedalWidth) * 0.5f - HudPadGap;
-    float wingHalfHeight = HudPadHeight * 0.35f;
-    float center = HudPadHeight * 0.5f;
+void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample@ hud, float scale) {
+    float gap = HudPadGap * scale;
+    float width = HudPadWidth * scale;
+    float height = HudPadHeight * scale;
+    float pedalWidth = width * 0.2f;
+    float pedalHeight = (height - gap) * 0.5f;
+    float wingWidth = (width - pedalWidth) * 0.5f - gap;
+    float wingHalfHeight = height * 0.35f;
+    float center = height * 0.5f;
     float steer = Math::Clamp(hud.steer, -1.0f, 1.0f);
-    DrivingHud_DrawAxis(draw, pos + vec2(wingWidth, center), -wingWidth, wingHalfHeight, Math::Max(0.0f, -steer));
-    DrivingHud_DrawAxis(draw, pos + vec2(HudPadWidth - wingWidth, center), wingWidth, wingHalfHeight, Math::Max(0.0f, steer));
+    DrivingHud_DrawAxis(draw, pos + vec2(wingWidth, center), -wingWidth, wingHalfHeight, Math::Max(0.0f, -steer), scale);
+    DrivingHud_DrawAxis(draw, pos + vec2(width - wingWidth, center), wingWidth, wingHalfHeight, Math::Max(0.0f, steer), scale);
 
-    vec2 pedals = pos + vec2(wingWidth + HudPadGap, 0);
+    vec2 pedals = pos + vec2(wingWidth + gap, 0);
     vec2 size(pedalWidth, pedalHeight);
-    DrivingHud_DrawPedal(draw, pedals, size, Icons::AngleUp, Math::Clamp(hud.throttle, 0.0f, 1.0f));
-    DrivingHud_DrawPedal(draw, pedals + vec2(0, pedalHeight + HudPadGap), size, Icons::AngleDown, Math::Clamp(hud.brake, 0.0f, 1.0f));
+    DrivingHud_DrawPedal(draw, pedals, size, true, Math::Clamp(hud.throttle, 0.0f, 1.0f), scale);
+    DrivingHud_DrawPedal(draw, pedals + vec2(0, pedalHeight + gap), size, false, Math::Clamp(hud.brake, 0.0f, 1.0f), scale);
 }
 
-void DrivingHud_Draw(DrivingHudSample@ hud) {
+void DrivingHud_Draw(DrivingHudSample@ hud, float scale) {
     vec2 pos = UI::GetCursorScreenPos();
     auto draw = UI::GetWindowDrawList();
-    UI::Dummy(vec2(HudWidth, HudHeaderHeight + (hud.hasInputs ? HudPadGap + HudPadHeight : 0.0f)));
-    draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth, HudHeaderHeight), HudPanel, 11);
+    UI::Dummy(vec2(HudWidth, HudHeaderHeight + (hud.hasInputs ? HudPadGap + HudPadHeight : 0.0f)) * scale);
+    draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, HudHeaderHeight * scale), S_DrivingHudBackground, 11 * scale);
     string source = hud.source;
     if (hud.spikes >= 0) source += "  /  " + hud.spikes + " spikes/s";
-    draw.AddText(pos + vec2(12, 8), HudMuted, source);
+    draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
 
     string speed = hud.speed >= 0 && hud.speed <= 2000 ? Text::Format("%.0f", hud.speed) : "--";
-    draw.AddText(pos + vec2(12, 26), HudText, speed, null, 28);
-    draw.AddText(pos + vec2(71, 36), HudMuted, "km/h");
-    if (hud.gear > 0 && hud.gear <= 12) draw.AddText(pos + vec2(120, 29), HudText, "G" + hud.gear, null, 20);
+    draw.AddText(pos + vec2(12, 26) * scale, HudText, speed, null, 28 * scale);
+    draw.AddText(pos + vec2(71, 36) * scale, HudMuted, "km/h", null, 16 * scale);
+    if (hud.gear > 0 && hud.gear <= 12) draw.AddText(pos + vec2(120, 29) * scale, HudText, "G" + hud.gear, null, 20 * scale);
     if (hud.rpm >= 100 && hud.rpm <= 30000) {
-        draw.AddText(pos + vec2(193, 31), HudMuted, Text::Format("%.0f rpm", hud.rpm));
+        draw.AddText(pos + vec2(193, 31) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
         float fraction = Math::Clamp(hud.rpm / 12000.0f, 0.0f, 1.0f);
         for (uint i = 0; i < 26; i++) {
             vec4 fill = float(i + 1) / 26.0f > fraction ? vec4(0.23f, 0.29f, 0.37f, 0.80f)
                 : (i >= 22 ? HudBrake : (i >= 15 ? HudGas : vec4(1, 0.72f, 0.31f, 1)));
-            draw.AddRectFilled(vec4(pos.x + 12 + i * 10, pos.y + 61, 8, 5), fill, 2);
+            draw.AddRectFilled(vec4(pos.x + (12 + i * 10) * scale, pos.y + 61 * scale, 8 * scale, 5 * scale), fill, 2 * scale);
         }
     }
-    if (hud.hasInputs) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, HudHeaderHeight + HudPadGap), hud);
+    if (hud.hasInputs) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, HudHeaderHeight + HudPadGap) * scale, hud, scale);
 }
 
 void DrawDrivingHud() {
@@ -167,15 +172,18 @@ void DrawDrivingHud() {
 
     float width = float(ScreenWidth()) / UI::GetScale();
     float height = float(ScreenHeight()) / UI::GetScale();
-    int x = 8 + int(S_DrivingHudX * Math::Max(0.0f, width - 320));
-    float hudHeight = HudHeaderHeight + HudPadGap + HudPadHeight;
-    int y = 8 + int(S_DrivingHudY * Math::Max(0.0f, height - hudHeight - 28));
+    float scale = Math::Clamp(S_DrivingHudScale, 0.6f, 1.5f);
+    int x = 8 + int(S_DrivingHudX * Math::Max(0.0f, width - HudWidth * scale - 28));
+    float hudHeight = (HudHeaderHeight + HudPadGap + HudPadHeight) * scale;
+    float bottom = Math::Max(0.0f, height - hudHeight - 28);
+    float preferredY = S_DrivingHudY * Math::Max(0.0f, height - 160 * scale - 28);
+    int y = 8 + int(Math::Min(preferredY, bottom));
     UI::SetNextWindowPos(x, y, UI::Cond::Always);
     int flags = UI::WindowFlags::AlwaysAutoResize | UI::WindowFlags::NoTitleBar | UI::WindowFlags::NoResize
         | UI::WindowFlags::NoInputs | UI::WindowFlags::NoDocking;
     UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
     UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
-    if (UI::Begin("Driving HUD##slopReplay-hud", flags)) DrivingHud_Draw(hud);
+    if (UI::Begin("Driving HUD##slopReplay-hud", flags)) DrivingHud_Draw(hud, scale);
     UI::End();
     UI::PopStyleColor(2);
 }

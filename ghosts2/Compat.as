@@ -82,6 +82,16 @@ string SaveConfirmText(const string &in ghostName) { return ""; }
 
 #endif
 
+bool GhostScriptReady(CGameGhostScript@ ghost) {
+    if (ghost is null) return false;
+#if TURBO
+    // Turbo retains failed URL requests in DataMgr.Ghosts. Their nickname has no backing ghost.
+    return ghost.DataState == CGameGhostScript::EDataState::Ready;
+#else
+    return true;
+#endif
+}
+
 // The ghosts the game has already loaded for this map. On both games this is where medal ghosts and the
 // player's own records live once a race is up; on Turbo it is the *only* offline source of a ghost.
 array<CGameGhostScript@> DataMgrGhosts() {
@@ -89,7 +99,8 @@ array<CGameGhostScript@> DataMgrGhosts() {
     auto dm = DataMgr();
     if (dm is null) return ghosts;
     for (uint i = 0; i < dm.Ghosts.Length; i++) {
-        if (dm.Ghosts[i] !is null) ghosts.InsertLast(dm.Ghosts[i]);
+        auto ghost = dm.Ghosts[i];
+        if (GhostScriptReady(ghost)) ghosts.InsertLast(ghost);
     }
     return ghosts;
 }

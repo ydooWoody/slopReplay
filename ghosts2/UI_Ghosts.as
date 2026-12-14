@@ -126,7 +126,8 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         else if (!pg.inRace) { UI::Text("\\$fc4missing"); AddSimpleTooltip("The race no longer holds this instance; slopReplay++ will re-add it if it can."); }
         else if (TimeCtl_GhostTime(pg) < 0) { UI::Text("\\$fc4queued"); AddSimpleTooltip("Added, but the engine only builds a ghost's playback record when you (re)spawn - restart your run and it will start."); }
         else { UI::Text("\\$8f8in race"); AddSimpleTooltip("Playing, with a playback record slopReplay++ can drive."); }
-        UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text("\\$888" + pg.source);
+        UI::TableNextColumn(); UI::AlignTextToFramePadding();
+        UI::Text("\\$888" + (LooksLikeGhostFile(pg.source) ? BaseName(pg.source) : pg.source));
         UI::TableNextColumn();
         UI::BeginDisabled(rules is null);
         bool isSpec = g_specActive && g_specInstId == pg.instId && pg.instId != 0;

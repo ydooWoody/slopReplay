@@ -76,13 +76,12 @@ bool Spectate_Start(uint instId) {
 // (cam type 0xe -> camsys cam 0x12), 2 = free cam (cam type 2 with the target zeroed; the terminal enum calls it Free;
 // fly with the game's ButFreeCam action map), 3..14 clamp to 1, 15 = none: the terminal's own SpectatorCameraType and
 // the game's spectator camera controls apply. Verified 2026-09-08 (camsys+0x180 per value; Spectate_ComputeCamParams).
-const array<uint> SpecCamTypes = {0, 1, 2, 15};
+const array<uint> SpecCamTypes = {0, 1, 2};
 
 string Spectate_CameraLabel(uint t) {
     if (t == 0) return "Replay";
-    if (t == 1) return "Follow";
-    if (t == 2) return "FreeCam";
-    if (t == 15) return "Game";
+    if (t == 1) return "Cam " + S_SpectateFollowCam;
+    if (t == 2) return "Free";
     return "Cam " + t;
 }
 
@@ -170,6 +169,7 @@ void Spectate_Reset() {
 // forced camera type. The list is read from the game, so a playground that has no free camera never offers one.
 void Spectate_CycleTurboCam(bool backwards) {
     auto kinds = CamTarget_TurboCameraChoices();
+    if (kinds.IsEmpty()) return;
     int idx = kinds.Find(S_TurboSpectateCam);
     if (idx < 0) idx = backwards ? int(kinds.Length) - 1 : 0;
     else idx = (idx + (backwards ? int(kinds.Length) - 1 : 1)) % int(kinds.Length);
@@ -178,7 +178,7 @@ void Spectate_CycleTurboCam(bool backwards) {
 }
 
 string Spectate_TurboCamLabel() {
-    return S_TurboSpectateCam.Length == 0 ? "Game" : S_TurboSpectateCam;
+    return S_TurboSpectateCam;
 }
 #endif
 
