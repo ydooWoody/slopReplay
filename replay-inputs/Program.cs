@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 4;
+const int vehicleSchemaVersion = 5;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -210,8 +210,9 @@ static GearEvidence ReadGearEvidence(CSceneVehicleCar.Sample car, CSceneVehicleC
     float forward = car.SpeedForward;
     float rpm = car.RPM;
     bool moving = forward >= 18f && forward <= 700f;
+    bool airborne = !car.RLOnGround && !car.RROnGround && !car.FLOnGround && !car.FROnGround;
     if (rpm < 2800f || !(forward is >= 25f and <= 600f) || !car.RLOnGround || !car.RROnGround)
-        return new GearEvidence(moving, 0f, 0f, 0f);
+        return new GearEvidence(moving, airborne, 0f, 0f, 0f);
 
     float lateral = MathF.Abs(car.SpeedSideward) * 3.6f / forward;
     float wheelSpeed = DrivenWheelSpeed(car, previous, wheelScale);
@@ -221,7 +222,7 @@ static GearEvidence ReadGearEvidence(CSceneVehicleCar.Sample car, CSceneVehicleC
     if (wheelSpeed > forward * 1.1f || wheelSpeed > 0f && wheelSpeed < forward * 0.9f)
         roadWeight *= 0.60f;
 
-    return new GearEvidence(true, roadRatio, wheelRatio, roadWeight);
+    return new GearEvidence(true, false, roadRatio, wheelRatio, roadWeight);
 }
 
 static float DrivenWheelSpeed(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale)
@@ -305,15 +306,17 @@ static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> e
                 anchorConfidence[i] = (byte)MathF.Round(confidence * 100f);
             gear = backtrack[i * ratios.Length + gear];
         }
-        PublishGearSequence(samples, path, anchorConfidence, start, end);
+        PublishGearSequence(samples, evidence, path, anchorConfidence, start, end);
         start = end;
     }
 }
 
-static void PublishGearSequence(List<VehicleSample> samples, byte[] path, byte[] anchors, int start, int end)
+static void PublishGearSequence(List<VehicleSample> samples, List<GearEvidence> evidence,
+    byte[] path, byte[] anchors, int start, int end)
 {
     const int maxHoldMs = 350, maxBridgeMs = 700;
-    int last = -1, next = start;
+    const int maxJumpMs = 1400;
+    int last = -1, next = start, jumpEnd = -1;
     for (int i = start; i < end; i++)
     {
         byte gear = path[i];
@@ -328,11 +331,23 @@ static void PublishGearSequence(List<VehicleSample> samples, byte[] path, byte[]
         while (next < end && (next <= i || anchors[next] == 0)) next++;
         int age = last >= 0 && path[last] == gear ? sample.TimeMs - samples[last].TimeMs : int.MaxValue;
         int until = next < end && path[next] == gear ? samples[next].TimeMs - sample.TimeMs : int.MaxValue;
-        bool bridge = age != int.MaxValue && until != int.MaxValue && (long)age + until <= maxBridgeMs;
-        if (!bridge && age > maxHoldMs && until > 130) continue;
+        long gapMs = (long)age + until;
+        if (i == last + 1 && last >= 0 && next < end && gapMs is > maxBridgeMs and <= maxJumpMs
+            && anchors[last] >= 50 && anchors[next] >= 50)
+        {
+            // Use the same gear through a jump only when the takeoff and landing readings agree.
+            int j = i;
+            while (j < next && evidence[j].Airborne && path[j] == gear) j++;
+            if (j == next) jumpEnd = next;
+        }
         int distance = Math.Min(age, until);
-        byte confidence = (byte)Math.Clamp(43 - distance / 9, 12, 42);
-        samples[i] = sample with { EstimatedGear = gear, GearConfidence = confidence };
+        int confidence;
+        if (gapMs <= maxBridgeMs || age <= maxHoldMs || until <= 130)
+            confidence = Math.Clamp(43 - distance / 9, 12, 42);
+        else if (i < jumpEnd)
+            confidence = Math.Clamp(32 - distance / 38, 12, 32);
+        else continue;
+        samples[i] = sample with { EstimatedGear = gear, GearConfidence = (byte)confidence };
     }
 }
 
@@ -404,7 +419,7 @@ static int[] CountSpikes(List<(int TimeMs, float Steer)> samples, int raceTime)
 }
 
 record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
-readonly record struct GearEvidence(bool Moving, float RoadRatio, float WheelRatio, float RoadWeight)
+readonly record struct GearEvidence(bool Moving, bool Airborne, float RoadRatio, float WheelRatio, float RoadWeight)
 {
     public float Score(float gearRatio)
     {
