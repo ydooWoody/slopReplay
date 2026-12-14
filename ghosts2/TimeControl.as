@@ -16,10 +16,8 @@
 // Evidence: research/mp4/2026-09-07-RaceGhost-Runtime.md.
 
 #if TURBO
-// Turbo (32-bit) has the same shape at different offsets. Nothing there rewrites a record's StartTime per
-// frame, so slopReplay++ holds it from Update() instead of hooking - but it holds it against the engine's own
-// clock, recovered from the record, not against rules.Now. Driving it from rules.Now is what made Turbo
-// playback stutter through 0.6.0; TimeCtl_WriteClocks carries the measurement and the reasoning.
+// Turbo (32-bit) has the same record shape at different offsets. Its exact clock uses the tick wrapper
+// below. On an unsupported executable, TimeCtl_WriteClocks can still use the engine's last reported time.
 const uint16 O_Race_ScriptAddEntries = 0x0c4;   // RaceGhost_Add/Remove act here
 const uint16 O_Race_ScriptAddEntryCount = 0x0c8;
 const uint16 O_Race_AddEntries = 0x3ac;         // live copy, rebuilt at every (re)spawn
@@ -175,8 +173,8 @@ void OnUpdatePlaybackTime(uint64 rdx, uint64 r8) {
 // nothing instead of flinging ghosts across the map on a garbage StartTime.
 uint g_turboHookTicks = 0;
 
-void OnTurboTickPlayback(uint64 ecx, uint64 eax) {
-    uint nowMs = uint(eax & 0xffffffff);
+void OnTurboTickPlayback(uint ecx, uint eax) {
+    uint nowMs = eax;
     if (nowMs == 0) return;
     for (uint i = 0; i < g_clock.Length; i++) {
         auto e = g_clock[i];
@@ -193,8 +191,8 @@ void OnTurboTickPlayback(uint64 ecx, uint64 eax) {
             e.hookStep = int(step);
             if (step > 0 && step <= 5000) {
                 if (!e.paused) e.wanted += double(step) * e.speed;
-                e.lastNowMs = nowMs;
             }
+            if (step > 0) e.lastNowMs = nowMs;
         }
         if (e.wanted < 0) e.wanted = 0;
         uint w = uint(e.wanted);
@@ -215,7 +213,23 @@ bool TimeCtl_HookInstalled() { return !ClockNeedsHook || g_clockHook !is null; }
 bool TimeCtl_InstallHook() {
     if (g_clockHook !is null) return true;
 #if TURBO
-    // Turbo's Openplanet build cannot pick a scratch register. Use the existing Update clock path.
+    uint ptr = uint(Dev::BaseAddress() + TurboTick_RVA);
+    try {
+        string bytes = "";
+        for (uint i = 0; i < 5; i++) bytes += (i > 0 ? " " : "") + Text::Format("%02X", Dev::ReadUInt8(ptr + i));
+        if (bytes == TurboTick_Prologue) {
+            // Openplanet's x86 dispatcher expects native-width (uint) register arguments.
+            @g_clockHook = Dev::Hook(ptr, 0, "OnTurboTickPlayback", Dev::PushRegisters::SSE);
+        }
+    } catch {
+        g_timeCtlLastErr = "exact Turbo clock hook unavailable";
+    }
+    if (g_clockHook is null) {
+        g_timeCtlLastErr = "exact Turbo clock hook unavailable";
+        trace("slopReplay++: " + g_timeCtlLastErr);
+    } else {
+        trace("slopReplay++: Turbo playback clock hook installed at " + Text::FormatPointer(ptr));
+    }
     return true;
 #else
     uint64 ptr = Dev::BaseAddress() + UpdatePlaybackTime_RVA;
@@ -568,7 +582,7 @@ void TimeCtl_UpdateList(array<PluginGhost@>@ list) {
 }
 
 #if TURBO
-// Turbo's half of the clock hook - without a hook, by borrowing the engine's own clock.
+// Turbo fallback for records the in-engine hook has not reached.
 //
 // The obvious implementation (StartTime = RaceNow - wanted, once per Update) is wrong, and was the stutter.
 // The engine's playback clock is NOT rules.Now: measured 2026-09-08 over 90 samples on campaign 003, with a
@@ -584,12 +598,9 @@ void TimeCtl_UpdateList(array<PluginGhost@>@ list) {
 // ahead, because the value written now is consumed by the engine's *next* tick. What is left over is only
 // the variation in tick length instead of the whole inter-clock offset.
 void TimeCtl_WriteClocks() {
-    // The hook drives every owned record once it has driven any of them, and it is exact where this is only
-    // a prediction, so stand down rather than fight it for the same field.
-    if (g_turboHookTicks > 0) return;
     for (uint i = 0; i < g_clock.Length; i++) {
         auto e = g_clock[i];
-        if (e.rec == 0) continue;
+        if (e.rec == 0 || e.hookNow != 0) continue;
         uint el = SafeU32(e.rec + O_Rec_EngineElapsed);
         uint engineNow = e.writtenStart + el;
         int64 delta = e.synced ? int64(engineNow) - int64(e.engineNow) : 0;
