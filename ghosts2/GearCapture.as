@@ -12,7 +12,7 @@ array<string> g_gearCaptureRows;
 string g_gearCaptureStatus;
 string g_gearCaptureFile;
 
-void GearCapture_Stop(const string &in reason, int finishMs = -1) {
+void GearCapture_Stop(const string &in reason, int finishObservedMs = -1) {
     if (!g_gearCaptureArmed) return;
     g_gearCaptureArmed = false;
     @g_gearCaptureRules = null;
@@ -29,7 +29,7 @@ void GearCapture_Stop(const string &in reason, int finishMs = -1) {
         file.WriteLine("# game=TM2");
 #endif
         file.WriteLine("# mapUid=" + g_gearCaptureMap);
-        file.WriteLine("# finishMs=" + finishMs);
+        file.WriteLine("# finishObservedMs=" + finishObservedMs);
         file.WriteLine("timeMs,gear,speedKmh,rpm");
         for (uint i = 0; i < g_gearCaptureRows.Length; i++) file.WriteLine(g_gearCaptureRows[i]);
         g_gearCaptureFile = path;
@@ -60,8 +60,10 @@ void GearCapture_Update() {
     auto car = GearCapture_ControlledCar(CurrentRace());
     if (g_gearCaptureStart != 0) {
         if (car !is null && car.RaceState == CTrackManiaPlayer::ERaceState::Finished) {
-            int finishMs = player is null || player.CurRace is null ? -1 : player.CurRace.Time;
-            GearCapture_Stop("Run finished.", finishMs > 0 ? finishMs : -1);
+            // CurRace.Time can still contain the previous checkpoint when the car has just finished.
+            // Store the observed clock reading. The replay header supplies the official finish time.
+            int finishObservedMs = int(rules.Now) - g_gearCaptureStart;
+            GearCapture_Stop("Run finished.", finishObservedMs > 0 ? finishObservedMs : -1);
             return;
         }
         if (start != g_gearCaptureStart) {

@@ -6,8 +6,6 @@ bool g_scrubWasPaused = false;
 int g_scrubDragValue = -1;
 uint g_scrubLastHover = 0;          // Time::Now when the mouse was last over the strip
 vec2 g_scrubLastSize = vec2(0, 0);  // last drawn window size (hover test while the strip is hidden)
-vec2 g_scrubLastPos;
-bool g_scrubDrawnThisFrame;
 bool g_scrubShowDetails = false;
 
 void Scrubber_Open(PluginGhost@ pg) {
@@ -34,6 +32,8 @@ bool Scrubber_InCountdown() {
 // Ghosts++ visibility rules: always while spectating or dragging, during the race countdown, and for
 // S_ScrubHideDelayMs after the mouse was last over the strip (hovering the hidden strip's area brings it back).
 const int ScrubberBottomMargin = 36;
+float Scrubber_Width() { return Math::Min(660.0f, (ScreenWidth() / UI::GetScale()) - 16.0f); }
+float Scrubber_LastHeight() { return g_scrubLastSize.y > 0 ? g_scrubLastSize.y : 64.0f; }
 
 bool Scrubber_ShouldShow(float w) {
     if (!S_ScrubAutoHide || g_scrubDragging || g_specActive) return true;
@@ -43,7 +43,7 @@ bool Scrubber_ShouldShow(float w) {
     // running at anything other than 1x) keep it on screen regardless of the mouse.
     if (Scrubber_PlaybackHeld()) return true;
     vec2 m = UI::GetMousePos();
-    float h = g_scrubLastSize.y > 0 ? g_scrubLastSize.y : 64.0f;
+    float h = Scrubber_LastHeight();
     vec2 p0 = vec2(((ScreenWidth() / UI::GetScale()) - w) / 2, (ScreenHeight() / UI::GetScale()) - ScrubberBottomMargin - h);
     if (m.x >= p0.x && m.x <= p0.x + w && m.y >= p0.y && m.y <= p0.y + h) g_scrubLastHover = Time::Now;
     return Time::Now - g_scrubLastHover < S_ScrubHideDelayMs;
@@ -140,7 +140,6 @@ void DrawSpectateMenu() {
 }
 
 void DrawScrubberWindow() {
-    g_scrubDrawnThisFrame = false;
     if (!Scrubber_GhostAlive()) {
         if (g_scrubGhost !is null) Scrubber_Close();
         return;
@@ -153,7 +152,7 @@ void DrawScrubberWindow() {
     int maxT = knownFinish ? int(pg.raceTime) : Math::Max(60000, t);
     int displayTime = Math::Min(t, maxT);
 
-    float w = Math::Min(660.0f, (ScreenWidth() / UI::GetScale()) - 16.0f);
+    float w = Scrubber_Width();
     if (!Scrubber_ShouldShow(w)) return;
     UI::SetNextWindowSize(int(w), 0, UI::Cond::Always);
     UI::SetNextWindowPos(int((ScreenWidth() / UI::GetScale()) / 2), int((ScreenHeight() / UI::GetScale()) - ScrubberBottomMargin), UI::Cond::Always, 0.5f, 1.0f);
@@ -305,8 +304,6 @@ void DrawScrubberWindow() {
     {
         vec2 m = UI::GetMousePos();
         vec2 p0 = UI::GetWindowPos();
-        g_scrubDrawnThisFrame = true;
-        g_scrubLastPos = p0;
         g_scrubLastSize = UI::GetWindowSize();
         if (m.x >= p0.x && m.y >= p0.y && m.x <= p0.x + g_scrubLastSize.x && m.y <= p0.y + g_scrubLastSize.y) g_scrubLastHover = Time::Now;
     }

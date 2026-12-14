@@ -70,17 +70,25 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             if (S_DrivingHudGear && time - int(vehicle["timeMs"]) <= 150 && vehicle.HasKey("estimatedGear")) {
                 int estimate = int(vehicle["estimatedGear"]);
                 if (estimate > 0 && estimate <= 12) {
-                    hud.gear = uint(estimate);
                     // Older decodes carried only the estimate. Give them a conservative fixed tint.
                     float confidence = vehicle.HasKey("gearConfidence") ? float(vehicle["gearConfidence"]) : 50.0f;
                     if (vehicleIndex + 1 < telemetry.Length) {
                         auto next = telemetry[vehicleIndex + 1];
                         int sampleTime = int(vehicle["timeMs"]);
                         int gap = int(next["timeMs"]) - sampleTime;
-                        if (gap > 0 && gap <= 150 && next.HasKey("estimatedGear") && int(next["estimatedGear"]) == estimate
-                            && next.HasKey("gearConfidence"))
-                            confidence = Math::Lerp(confidence, float(next["gearConfidence"]), float(time - sampleTime) / float(gap));
+                        if (gap > 0 && gap <= 150 && next.HasKey("estimatedGear")) {
+                            int nextGear = int(next["estimatedGear"]);
+                            float nextConfidence = next.HasKey("gearConfidence") ? float(next["gearConfidence"]) : 50.0f;
+                            if (nextGear == estimate && next.HasKey("gearConfidence")) {
+                                confidence = Math::Lerp(confidence, nextConfidence, float(time - sampleTime) / float(gap));
+                            } else if (nextGear == estimate + 1 && nextGear <= 12 && 2 * (time - sampleTime) >= gap) {
+                                // The exact shift falls between samples. Use the midpoint for adjacent upshifts.
+                                estimate = nextGear;
+                                confidence = nextConfidence;
+                            }
+                        }
                     }
+                    hud.gear = uint(estimate);
                     hud.gearConfidence = Math::Clamp(confidence / 100.0f, 0.0f, 1.0f);
                 }
             }
@@ -187,7 +195,7 @@ void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample
 }
 
 void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source,
-    bool gear, bool rpm, bool rpmBar, bool pad, float headerHeight, float fullHeight) {
+    bool sourceRow, float headerHeight, float fullHeight) {
     vec2 pos = UI::GetCursorScreenPos();
     auto draw = UI::GetWindowDrawList();
     UI::Dummy(vec2(HudWidth, fullHeight) * scale);
@@ -195,7 +203,7 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, headerHeight * scale), S_DrivingHudBackground, 11 * scale);
     if (source.Length > 0) draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
 
-    float rowY = source.Length > 0 ? 26 : 7;
+    float rowY = sourceRow ? 26 : 7;
     float column = 12;
     if (S_DrivingHudSpeed) {
         string speed = hud.speed >= 0 && hud.speed <= 2000 ? Text::Format("%.0f", hud.speed) : "--";
@@ -203,7 +211,7 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         draw.AddText(pos + vec2(76, rowY + 10) * scale, HudMuted, "km/h", null, 16 * scale);
         column += 108;
     }
-    if (gear) {
+    if (S_DrivingHudGear) {
         bool gearKnown = hud.gear > 0 && hud.gear <= 12;
         vec4 color = gearKnown ? HudText : HudMuted;
         if (gearKnown && hud.gearConfidence >= 0.0f)
@@ -211,9 +219,13 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
     }
-    if (rpm) draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, Text::Format("%.0f rpm", hud.rpm), null, 16 * scale);
-    if (rpmBar) {
-        float fraction = Math::Clamp(hud.rpm / 12000.0f, 0.0f, 1.0f);
+    bool validRpm = hud.rpm >= 100.0f && hud.rpm <= 30000.0f;
+    if (S_DrivingHudRpm) {
+        string rpmText = validRpm ? Text::Format("%.0f rpm", hud.rpm) : "-- rpm";
+        draw.AddText(pos + vec2(column, rowY + 5) * scale, HudMuted, rpmText, null, 16 * scale);
+    }
+    if (S_DrivingHudRpmBar) {
+        float fraction = validRpm ? Math::Clamp(hud.rpm / 12000.0f, 0.0f, 1.0f) : 0.0f;
         for (uint i = 0; i < 26; i++) {
             vec4 fill = float(i + 1) / 26.0f > fraction ? vec4(0.23f, 0.29f, 0.37f, 0.80f)
                 : (i >= 22 ? HudBrake : (i >= 15 ? HudGas : vec4(1, 0.72f, 0.31f, 1)));
@@ -221,7 +233,8 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
                 8 * scale, 5 * scale), fill, 2 * scale);
         }
     }
-    if (pad) DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, fullHeight - HudPadHeight) * scale, hud, scale);
+    if (S_DrivingHudInputs && hud.hasInputs)
+        DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, fullHeight - HudPadHeight) * scale, hud, scale);
 }
 
 void DrawDrivingHud() {
@@ -256,22 +269,22 @@ void DrawDrivingHud() {
     string source = S_DrivingHudSource ? hud.source : "";
     if (S_DrivingHudSpikes && hud.spikes >= 0)
         source += (source.Length > 0 ? "  /  " : "") + (hud.spikesSampled ? "~" : "") + hud.spikes + " spikes/s";
-    bool gear = S_DrivingHudGear && (target !is null || (hud.gear > 0 && hud.gear <= 12));
-    bool validRpm = hud.rpm >= 100 && hud.rpm <= 30000;
-    bool rpm = S_DrivingHudRpm && validRpm;
-    bool rpmBar = S_DrivingHudRpmBar && validRpm;
-    bool pad = S_DrivingHudInputs && hud.hasInputs;
-    float headerHeight = (source.Length > 0 ? 26.0f : 7.0f)
-        + (S_DrivingHudSpeed || gear || rpm ? 32.0f : 0.0f) + (rpmBar ? 14.0f : 0.0f);
+    // Reserve enabled rows when telemetry drops out for a frame, including at idle.
+    bool sourceRow = S_DrivingHudSource || (S_DrivingHudSpikes && target !is null);
+    float headerHeight = (sourceRow ? 26.0f : 7.0f)
+        + (S_DrivingHudSpeed || S_DrivingHudGear || S_DrivingHudRpm ? 32.0f : 0.0f)
+        + (S_DrivingHudRpmBar ? 14.0f : 0.0f);
     if (headerHeight == 7.0f) headerHeight = 0.0f;
-    float fullHeight = headerHeight + (pad ? HudPadHeight + (headerHeight > 0 ? HudPadGap : 0.0f) : 0.0f);
+    float fullHeight = headerHeight + (S_DrivingHudInputs ? HudPadHeight + (headerHeight > 0 ? HudPadGap : 0.0f) : 0.0f);
     float effectHeight = DrivingEffects_Update(hud.effects, race, target);
     if (fullHeight + effectHeight <= 0.0f) return;
     float hudHeight = fullHeight * scale;
     float bottomEdge = height;
-    if (S_DrivingHudEffects && g_scrubDrawnThisFrame && x < g_scrubLastPos.x + g_scrubLastSize.x + 6.0f
-        && x + HudWidth * scale + 22.0f > g_scrubLastPos.x) {
-        bottomEdge = Math::Min(bottomEdge, g_scrubLastPos.y - 2.0f);
+    float scrubWidth = Scrubber_Width();
+    float scrubLeft = (width - scrubWidth) * 0.5f;
+    // Reserve the strip's space even when it auto-hides below a centered HUD.
+    if (g_scrubGhost !is null && x < scrubLeft + scrubWidth + 6.0f && x + HudWidth * scale + 22.0f > scrubLeft) {
+        bottomEdge -= ScrubberBottomMargin + Scrubber_LastHeight() + 2.0f;
     }
     float bottom = Math::Max(0.0f, bottomEdge - hudHeight - 28.0f);
     float preferredY = S_DrivingHudY * Math::Max(0.0f, height - 160 * scale - 28);
@@ -284,7 +297,7 @@ void DrawDrivingHud() {
     if (UI::Begin("Driving HUD##slopReplay-hud", flags)) {
         if (effectHeight > 0.0f)
             DrivingEffects_DrawBesideHud(UI::GetCursorScreenPos(), HudWidth * scale, hudHeight, bottomEdge, effectHeight, scale);
-        DrivingHud_Draw(hud, scale, source, gear, rpm, rpmBar, pad, headerHeight, fullHeight);
+        DrivingHud_Draw(hud, scale, source, sourceRow, headerHeight, fullHeight);
     }
     UI::End();
     UI::PopStyleColor(2);
