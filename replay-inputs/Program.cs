@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 5;
+const int vehicleSchemaVersion = 6;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -246,11 +246,40 @@ static float WheelRotationDelta(float current, float previous)
     return delta - wrap * MathF.Round(delta / wrap);
 }
 
+static byte DetectUpshift(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios,
+    int i, int end)
+{
+    var before = samples[i - 1];
+    var after = samples[i];
+    if (after.Rpm > before.Rpm * 0.93f || evidence[i].RoadRatio <= 0f) return 0;
+    // During an upshift the RPM can take several samples to settle. Look for two readings
+    // at the next ratio while road speed stays near the pre-shift speed.
+    for (byte gear = 1; gear < ratios.Length; gear++)
+    {
+        float oldRatio = ratios[gear - 1];
+        if (evidence[i - 1].Score(oldRatio) < 0.5f || evidence[i].RoadRatio > oldRatio * 0.93f) continue;
+        int aligned = 0;
+        for (int j = i; j < end && samples[j].TimeMs - before.TimeMs <= 450; j++)
+        {
+            var reading = evidence[j];
+            if (reading.RoadRatio <= 0f || MathF.Abs(samples[j].Speed - before.Speed) > before.Speed * 0.12f)
+                break;
+            if (MathF.Abs(reading.RoadRatio / ratios[gear] - 1f) <= 0.065f && reading.Score(ratios[gear]) >= 0.45f)
+            {
+                if (++aligned == 2) return (byte)(gear + 1);
+            }
+            else if (aligned > 0 || reading.RoadRatio < ratios[gear] * 0.94f) break;
+        }
+    }
+    return 0;
+}
+
 static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios)
 {
     byte[] backtrack = new byte[samples.Count * ratios.Length];
     var path = new byte[samples.Count];
     var anchorConfidence = new byte[samples.Count];
+    var upshifts = new byte[samples.Count];
     Span<float> previous = stackalloc float[ratios.Length];
     Span<float> current = stackalloc float[ratios.Length];
 
@@ -271,6 +300,8 @@ static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> e
             previous[g] = evidence[start].Score(ratios[g]);
         for (int i = start + 1; i < end; i++)
         {
+            byte upshift = DetectUpshift(samples, evidence, ratios, i, end);
+            upshifts[i] = upshift;
             float weight = Math.Clamp((samples[i].TimeMs - samples[i - 1].TimeMs) / 100f, 0.25f, 1.3f);
             for (int g = 0; g < ratios.Length; g++)
             {
@@ -279,8 +310,10 @@ static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> e
                 for (byte from = 0; from < ratios.Length; from++)
                 {
                     if (from == g) continue;
-                    // Brief conflicting readings need enough evidence to justify two shifts.
-                    float candidate = previous[from] - (1.20f + 0.32f * (Math.Abs(from - g) - 1));
+                    // Keep the usual transition cost unless the RPM drop settled into the next gear.
+                    float penalty = upshift == g + 1 && from == g - 1 && g > 0
+                        ? 0.40f : 1.20f + 0.32f * (Math.Abs(from - g) - 1);
+                    float candidate = previous[from] - penalty;
                     if (candidate <= best) continue;
                     best = candidate;
                     preceding = from;
@@ -304,6 +337,9 @@ static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> e
             float confidence = chosen - alternative * 0.65f;
             if (confidence >= 0.36f)
                 anchorConfidence[i] = (byte)MathF.Round(confidence * 100f);
+            else if (upshifts[i] == gear + 1 && gear > 0 && backtrack[i * ratios.Length + gear] == gear - 1)
+                // Confidence is low during the shift, even when later samples confirm it.
+                anchorConfidence[i] = 30;
             gear = backtrack[i * ratios.Length + gear];
         }
         PublishGearSequence(samples, evidence, path, anchorConfidence, start, end);

@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.8
+# slopReplay++ 1.3.9
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
