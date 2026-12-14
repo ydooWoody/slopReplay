@@ -129,7 +129,8 @@ void DrivingHud_Draw(DrivingHudSample@ hud) {
 void DrawDrivingHud() {
     if (CurrentRace() is null || InGameMenuOpen() || !UI::IsGameUIVisible()) return;
     PluginGhost@ target;
-    if (g_specActive) @target = Ghosts_FindByInstId(g_specInstId);
+    if (g_scrubDragging && Scrubber_GhostAlive()) @target = g_scrubGhost;
+    if (target is null && g_specActive) @target = Ghosts_FindByInstId(g_specInstId);
     if (target is null && Scrubber_GhostAlive() && (g_scrubDragging || g_scrubGhost.Controlled()))
         @target = g_scrubGhost;
     DrivingHudSample hud;
@@ -146,8 +147,11 @@ void DrawDrivingHud() {
     int y = 8 + int(S_DrivingHudY * Math::Max(0.0f, height - 160));
     UI::SetNextWindowPos(x, y, UI::Cond::Always);
     int flags = UI::WindowFlags::AlwaysAutoResize | UI::WindowFlags::NoTitleBar | UI::WindowFlags::NoResize
-        | UI::WindowFlags::NoInputs | UI::WindowFlags::NoBackground | UI::WindowFlags::NoDocking;
+        | UI::WindowFlags::NoInputs | UI::WindowFlags::NoDocking;
+    UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
+    UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
     if (UI::Begin("Driving HUD##slopReplay-hud", flags)) DrivingHud_Draw(hud);
     UI::End();
+    UI::PopStyleColor(2);
 }
 #endif
