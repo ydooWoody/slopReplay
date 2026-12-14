@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 6;
+const int vehicleSchemaVersion = 7;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -147,11 +147,11 @@ static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, i
         if (samples.Count == 0) continue;
         yield return new RecordedRun(ghost.GhostLogin ?? "", ghost.GhostNickname ?? "",
             raceTime, samples, analogSteering.Count > 0 ? CountSpikes(analogSteering, raceTime) : [],
-            ReadVehicleSamples(ghost, raceTime), VehicleSchemaVersion: schemaVersion, SteeringNormalized: true);
+            ReadVehicleSamples(ghost, raceTime, samples), VehicleSchemaVersion: schemaVersion, SteeringNormalized: true);
     }
 }
 
-static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
+static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime, List<InputSample> inputs)
 {
     var samples = new List<VehicleSample>();
     // Optional telemetry must never prevent extraction of recorded control events.
@@ -160,6 +160,9 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
         if (ghost.SampleData is not { } data) return samples;
         var ratios = ReplayGearRatios(ghost.PlayerModel, out float wheelScale);
         List<GearEvidence>? evidence = ratios.IsEmpty ? null : [];
+        List<byte>? lockedBrakeGears = ghost.PlayerModel is { Id: "CanyonCar", Author: "Nadeo" } model
+            && model.Collection.ToString() == "Vehicles" ? [] : null;
+        int inputIndex = -1;
         CSceneVehicleCar.Sample? previousCar = null;
         foreach (var sample in data.Samples)
         {
@@ -172,9 +175,16 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
             samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f, 0, 0));
             evidence?.Add(ReadGearEvidence(car, previousCar, wheelScale));
+            if (lockedBrakeGears is not null)
+            {
+                while (inputIndex + 1 < inputs.Count && inputs[inputIndex + 1].TimeMs <= time) inputIndex++;
+                bool braking = inputIndex >= 0 && inputs[inputIndex].Brake > 0.5f && inputs[inputIndex].Throttle <= 0f;
+                lockedBrakeGears.Add(braking ? ReadLockedBrakeGear(car, previousCar, ratios, wheelScale) : (byte)0);
+            }
             previousCar = car;
         }
         if (evidence is not null) DecodeGearSequence(samples, evidence, ratios);
+        if (lockedBrakeGears is not null) FillLockedBrakeGears(samples, lockedBrakeGears);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
     {
@@ -244,6 +254,43 @@ static float WheelRotationDelta(float current, float previous)
     const float wrap = 256f * 2f * MathF.PI;
     float delta = current - previous;
     return delta - wrap * MathF.Round(delta / wrap);
+}
+
+static byte ReadLockedBrakeGear(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous,
+    ReadOnlySpan<float> ratios, float wheelScale)
+{
+    float forward = car.SpeedForward;
+    if (previous is null || forward < 25f || forward >= previous.SpeedForward
+        || MathF.Abs(car.SpeedSideward) * 3.6f > forward * 0.1f
+        || !car.FLOnGround || !car.FROnGround || !car.RLOnGround || !car.RROnGround
+        || !previous.FLOnGround || !previous.FROnGround || !previous.RLOnGround || !previous.RROnGround)
+        return 0;
+    int dt = car.Time.TotalMilliseconds - previous.Time.TotalMilliseconds;
+    if (dt is < 30 or > 150) return 0;
+    float left = MathF.Abs(WheelRotationDelta(car.RLWheelRotation, previous.RLWheelRotation));
+    float right = MathF.Abs(WheelRotationDelta(car.RRWheelRotation, previous.RRWheelRotation));
+    if (MathF.Max(left, right) * wheelScale * 1000f / dt > forward * 0.15f) return 0;
+
+    // Stock Canyon's RPM tracks a lower road-speed ratio under sustained, straight braking
+    // with the rear wheels nearly locked. Their rotation does not give a usable gear ratio.
+    const float brakingRatioScale = 0.86f;
+    float coupledRatio = car.RPM / (forward * brakingRatioScale);
+    for (byte gear = 1; gear < ratios.Length; gear++)
+        if (MathF.Abs(coupledRatio / ratios[gear] - 1f) <= 0.05f) return (byte)(gear + 1);
+    return 0;
+}
+
+static void FillLockedBrakeGears(List<VehicleSample> samples, List<byte> gears)
+{
+    // The following sample must also agree. The HUD holds a label until the next sample,
+    // so filling the last sample of a braking segment could carry it past a downshift.
+    for (int i = 0; i + 1 < samples.Count; i++)
+    {
+        byte gear = gears[i];
+        if (gear != 0 && samples[i].EstimatedGear == 0 && gears[i + 1] == gear
+            && samples[i + 1].TimeMs - samples[i].TimeMs <= 150)
+            samples[i] = samples[i] with { EstimatedGear = gear, GearConfidence = 45 };
+    }
 }
 
 static byte DetectUpshift(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios,
