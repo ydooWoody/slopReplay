@@ -168,11 +168,11 @@ void LbFetchInner(uint offset) {
     for (uint i = 0; i < dm.Records.Length && g_lbEntries.Length < limit; i++) {
         auto r = dm.Records[i];
         if (r is null) continue;
-        LbEntry e;
-        e.rank = r.Rank > 0 ? r.Rank : i + 1;
-        e.login = "";
         // Your own record comes back with an empty name; an unlabelled row reads as a broken entry.
         string rn = string(r.Name);
+        if (Lb_IsTurboMedalRecord(r, rn)) continue;
+        LbEntry e;
+        e.rank = g_lbEntries.Length + 1;
         if (Text::StripFormatCodes(rn).Length == 0) rn = LocalPlayerName();
         if (rn.Length == 0) rn = "(your record)";
         e.name = Text::OpenplanetFormatCodes(rn);
@@ -188,7 +188,7 @@ void LbFetchInner(uint offset) {
     uint mapRecords = g_lbEntries.Length;
     string buddyStatus = Lb_AddTurboBuddyRecords(uid);
     if (!LbFetchStillWanted()) return;
-    g_lbStatus = "" + mapRecords + " map record(s) · " + buddyStatus;
+    g_lbStatus = "" + mapRecords + " local record(s) · " + buddyStatus;
 #else
     auto rules = CurrentRules();
     if (rules is null || rules.ScoreMgr is null) { g_lbStatus = "No ScoreMgr (not in a race)."; return; }
@@ -243,6 +243,14 @@ void LbFetchInner(uint offset) {
 }
 
 #if TURBO
+bool Lb_IsTurboMedalRecord(CGameHighScore@ record, const string &in name) {
+    string label = Text::StripFormatCodes(name).Trim().ToLower();
+    for (uint level = 1; level <= 4; level++) {
+        if (label == MedalName(level) && int(record.Time) == Turbo_MedalTime(level)) return true;
+    }
+    return false;
+}
+
 string Lb_AddTurboBuddyRecords(const string &in uid) {
     auto scores = ScoreMgr();
     if (g_lbEntries.Length >= Lb_PageSize()) return "page full";

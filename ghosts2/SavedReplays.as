@@ -84,12 +84,13 @@ void SavedReplays_Filter(const string &in mapUid) {
     g_savedMapUid = mapUid;
     g_savedVisible.RemoveRange(0, g_savedVisible.Length);
     g_savedMapMatches = 0;
-    string query = g_savedFilter.ToLower();
+    string query = g_savedFilter.Trim().ToLower();
     for (uint i = 0; i < g_savedReplays.Length; i++) {
         auto row = g_savedReplays[i];
         if (row.mapUid != mapUid) continue;
         g_savedMapMatches++;
-        if (query.Length == 0 || row.relativePath.ToLower().Contains(query))
+        if (query.Length == 0 || row.relativePath.ToLower().Contains(query)
+            || (row.time < 0x7fffffff && FormatTime(row.time).Contains(query)))
             g_savedVisible.InsertLast(row);
     }
 }
@@ -105,12 +106,18 @@ void SavedReplays_Scan() {
             entries.SortAsc();
             g_savedTotal = entries.Length;
             string folderKey = g_savedRoot.ToLower();
+#if MP4
+            string mxFolder = Mx_ReplayFolder().ToLower();
+#endif
             for (uint i = 0; i < entries.Length; i++) {
                 g_savedScanned = i;
                 if (i % 32 == 0) yield();
                 string path = entries[i].Replace("\\", "/");
                 string key = path.ToLower();
                 if (!key.EndsWith(".replay.gbx")) continue;
+#if MP4
+                if (key.StartsWith(mxFolder)) continue;
+#endif
                 auto row = SavedReplays_ReadHeader(path);
                 if (row is null) continue;
                 row.relativePath = key.StartsWith(folderKey) ? path.SubStr(g_savedRoot.Length) : path;
@@ -130,7 +137,17 @@ void SavedReplays_Refresh() {
     startnew(CoroutineFunc(SavedReplays_Scan));
 }
 
+bool g_browseSavedReplayFiles = false;
+
 void DrawSavedReplaysTab() {
+    if (UI::Button(g_browseSavedReplayFiles ? "Back to this map's saved replays" : "Browse files")) {
+        g_browseSavedReplayFiles = !g_browseSavedReplayFiles;
+    }
+    if (g_browseSavedReplayFiles) {
+        DrawReplayFileBrowser();
+        return;
+    }
+    UI::SameLine();
     string mapUid = CurrentMapUid();
     if (mapUid.Length == 0) {
         UI::TextWrapped("Start a solo map to find saved replays for it.");
@@ -142,6 +159,7 @@ void DrawSavedReplaysTab() {
     UI::SameLine();
     bool filterChanged = false;
     string query = UI::InputText("Filter", g_savedFilter, filterChanged);
+    AddSimpleTooltip("Filter by filename, folder, or finish time.");
     if (filterChanged) g_savedFilter = query;
     if (g_savedScanning) {
         UI::Text("Scanning replay folders (" + g_savedScanned + " / " + g_savedTotal + ")...");
@@ -159,7 +177,6 @@ void DrawSavedReplaysTab() {
     if (!IO::FileExists(IO::FromStorageFolder("turbo-saved-replays.json")))
         UI::TextWrapped("Start the bundled ReplayInputs helper to load saved ghosts in Turbo.");
 #endif
-    if (g_status.Length > 0) UI::TextWrapped(g_status);
     if (g_savedVisible.IsEmpty()) return;
     if (UI::BeginChild("saved-replays-list", vec2(0, 240), true, UI::WindowFlags::HorizontalScrollbar)) {
         UI::ListClipper clipper(int(g_savedVisible.Length));

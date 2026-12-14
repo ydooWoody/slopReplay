@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.11
+# slopReplay++ 1.4.0
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -28,10 +28,11 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 ## Review a run
 
-- **Load** adds your PB, a map record, or a medal ghost. The leaderboard shows up to 50 records at a time and only downloads a replay when you choose it. If a ghost is queued, restart the run to bring it onto the track. In Turbo's solo campaign, **STM** fetches the original Super Trackmaster replay for 199 maps. On #009 it loads Mebe12's 26.316 recreation. That ghost has no recorded inputs.
-- **Saved replays** shows local `.Replay.Gbx` files for the current map, including Replays Enhanced subfolders. Select a replay to follow it. Use **Refresh** to rescan, or choose a different folder under **Settings → slopReplay++ → Loading → Replays folder**.
-- **ManiaExchange** finds downloadable runs for the exact map version you have open. Click **Fetch this map's replays**, then **Load** next to a run. It uses the TM2 ManiaExchange catalog. Turbo can use this tab for maps with the same UID on that catalog and needs the helper to open the downloaded files.
-- In TM2 Envimix and Challenge titles, choose a car under **Load → Vehicle leaderboard**. **Auto** uses the campaign's default board. Use the legacy toggle or **Custom context** if the title uses a different board name.
+- **Load → Leaderboard** adds your PB or a numbered map record. The leaderboard shows up to 50 records at a time and only downloads a replay when you choose it. If a ghost is queued, restart the run to bring it onto the track.
+- **Load → Saved replays** shows local `.Replay.Gbx` files for the current map, including Replays Enhanced subfolders. Select a replay to follow it. Use **Refresh** to rescan, **Browse files** to pick a file by path, or **Settings → slopReplay++ → Loading → Replays folder** to change the indexed folder.
+- **Load → ManiaExchange** finds downloadable runs for the exact map version you have open. Click **Fetch this map's replays**, then **Load** next to a run. It uses the TM2 ManiaExchange catalog. Turbo can use this tab for maps with the same UID on that catalog and needs the helper to open the downloaded files.
+- **Load → Medal ghosts** has Bronze, Silver, Gold, and Author or RTM. In Turbo's solo campaign, **STM** fetches the original Super Trackmaster replay for 199 maps. On #009 it loads Mebe12's 26.316 recreation. That ghost has no recorded inputs.
+- In TM2 Envimix and Challenge titles, choose a car under **Load → Leaderboard → Vehicle leaderboard**. **Auto** uses the campaign's default board. Use the legacy toggle or **Custom context** if the title uses a different board name.
 - **Follow** selects the ghost to watch. If you select it before the run starts, it follows as soon as the ghost spawns. Choose a target like Bronze in the TM2 campaign menu or press Enter at Turbo's Insert Coin screen. You can leave your car at spawn. Use **Cam** to switch views. In TM2 you can also enter Cam 7 and Alt+left-click the ghost's car.
 - In TM2 scripted solo and Turbo's solo campaign, use **Playback → Freeze start for ghost review** if the map switches cameras right at the start. Start the run once to get past the game's opening prompt. The extended countdown keeps the car at spawn while you review the ghost. Choose **Start fresh run** to return to driving.
 - Enable **Playback → Show car names** to keep names above cars visible without the game's keyboard shortcut.
@@ -56,7 +57,7 @@ For stock Canyon replays, the helper can also estimate some gears during straigh
 
 ### Capture live gear for testing
 
-On a supported solo map, open **State → Gear capture (debug)** and select **Arm gear capture**. Restart, drive normally to the finish, and save the replay from the same attempt. The logger starts at GO and samples the game's gear, speed, and RPM up to 50 times a second using the live race clock. It saves a local CSV at the finish. Use **Stop and save** for a partial run or **Copy last CSV path** to find the file. Gear capture is off until armed and ends after one attempt.
+Install the separate **slopReplay++ Gear Capture** companion in the same Openplanet Plugins folder. On a supported solo map, return to your own car, open **Plugins → slopReplay++ Gear Capture**, and select **Arm gear capture**. Restart, drive normally to the finish, and save the replay from the same attempt. The logger starts at GO and samples the game's gear, speed, and RPM up to 50 times a second using the live race clock. It saves a local CSV at the finish. Use **Stop and save** for a partial run or **Copy last CSV path** to find the file. Gear capture is off until armed and ends after one attempt.
 
 ## Credits
 

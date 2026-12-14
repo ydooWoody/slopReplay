@@ -1,12 +1,33 @@
-// Load tab: replay file browser + "load my PB".
-
 void DrawLoadTab() {
     auto rules = CurrentRules();
-    if (rules is null) UI::TextWrapped("\\$fc4No CTrackManiaRaceRules - loading needs a running TrackMania playground.");
-    bool canAdd = Race_CanAddGhosts();
-    // A warning, not a lock: the buttons stay live so a race this heuristic misjudges can still load ghosts.
-    if (rules !is null && !canAdd) UI::TextWrapped("\\$fc4Adding ghosts will probably fail: " + ClassicRaceHint + ".");
+    if (rules is null) UI::TextWrapped("Open a solo map to load ghosts.");
+    else if (!Race_CanAddGhosts()) UI::TextWrapped("\\$fc4This game mode may block loading ghosts.");
+    if (g_busy) UI::TextDisabled("Loading ghost...");
+    else if (g_status.Length > 0) UI::TextWrapped(g_status);
 
+    UI::BeginTabBar("g2-replay-sources");
+    if (UI::BeginTabItem("Leaderboard", TabFlags("load"))) {
+        DrawReplayLeaderboard(rules);
+        UI::EndTabItem();
+    }
+    if (UI::BeginTabItem("Saved replays", TabFlags("saved"))) {
+        DrawSavedReplaysTab();
+        UI::EndTabItem();
+    }
+#if MP4 || TURBO
+    if (UI::BeginTabItem("ManiaExchange", TabFlags("mx"))) {
+        DrawManiaExchangeTab();
+        UI::EndTabItem();
+    }
+#endif
+    if (UI::BeginTabItem("Medal ghosts", TabFlags("medals"))) {
+        DrawMedalGhosts(rules);
+        UI::EndTabItem();
+    }
+    UI::EndTabBar();
+}
+
+void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_busy);
     if (UI::Button(Icons::Download + " Load my PB")) Load_PersonalBest();
     UI::EndDisabled();
@@ -15,37 +36,30 @@ void DrawLoadTab() {
 #else
     AddSimpleTooltip("Load your personal best ghost.");
 #endif
-    UI::SameLine();
-    if (g_busy) UI::Text("\\$fc4working ...");
-    else UI::Text("\\$888" + g_status);
+    UI::Separator();
+    DrawLeaderboardSection(rules);
+}
 
-    // Medal ghosts (Nadeo campaign maps; TMX maps have none - failures notify via SetStatus).
+void DrawMedalGhosts(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_busy);
-#if TURBO
-    if (UI::Button("RTM")) Load_Medal(4);
-    AddSimpleTooltip("Load the Regular Trackmaster ghost.");
-#else
-    if (UI::Button(Icons::Trophy + " Load author ghost")) Load_Medal(4);
-#endif
-    UI::SameLine();
-    if (UI::Button("Gold")) Load_Medal(3);
+    if (UI::Button("Bronze")) Load_Medal(1);
     UI::SameLine();
     if (UI::Button("Silver")) Load_Medal(2);
     UI::SameLine();
-    if (UI::Button("Bronze")) Load_Medal(1);
-    UI::EndDisabled();
-    AddSimpleTooltip("ScoreMgr.Map_GetMultiAsyncLevelRecordGhost(mapUid, \\\"\\\", level 4/3/2/1 = author/gold/silver/bronze)");
-#if TURBO
+    if (UI::Button("Gold")) Load_Medal(3);
     UI::SameLine();
-    UI::BeginDisabled(rules is null);
+#if TURBO
+    if (UI::Button("RTM")) Load_Medal(4);
+    AddSimpleTooltip("Load the Regular Trackmaster ghost.");
+    UI::SameLine();
     DrawStmReplayButton();
-    UI::EndDisabled();
+#else
+    if (UI::Button(Icons::Trophy + " Author")) Load_Medal(4);
 #endif
+    UI::EndDisabled();
+}
 
-    UI::Separator();
-    DrawLeaderboardSection(rules);
-    UI::Separator();
-
+void DrawReplayFileBrowser() {
     if (!g_browseInit) Browse_Refresh();
     else Browse_RefreshFileInfoIfStale();
 
@@ -63,7 +77,7 @@ void DrawLoadTab() {
     string typed = UI::InputText("##g2-dir", g_browseDir, changed, UI::InputTextFlags::EnterReturnsTrue);
     if (changed) Browse_Goto(typed);
 
-    if (!UI::BeginChild("g2-browse", vec2(0, 0))) {
+    if (!UI::BeginChild("g2-browse", vec2(0, 240))) {
         UI::EndChild();
         return;
     }
@@ -74,7 +88,7 @@ void DrawLoadTab() {
             break;
         }
     }
-    UI::BeginDisabled(rules is null || g_busy);
+    UI::BeginDisabled(CurrentRules() is null || g_busy);
     // Only the rows on screen are drawn. A replays folder runs to a few hundred entries (187 in Autosaves
     // here) and this callback runs at frame rate, so drawing every row cost about a millisecond a frame for
     // rows nobody could see.
@@ -119,7 +133,7 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     // First draws for this map: fetch its board by itself (the cache was dropped on the map change).
     if (rules !is null && CurrentMapUid().Length > 0 && Lb_WantAutoFetch()) Lb_AutoFetch();
     UI::AlignTextToFramePadding();
-    UI::Text(LbIsZoned ? "Leaderboard (" + Lb_Zone() + ")" : "Map records");
+    UI::Text(LbIsZoned ? Lb_Zone() : "Map records");
     UI::SameLine();
     UI::BeginDisabled(rules is null || g_lbBusy);
     if (UI::Button(Icons::Globe + " Fetch")) Lb_Fetch(0);

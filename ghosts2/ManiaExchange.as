@@ -14,6 +14,15 @@ string g_mxMap;
 string g_mxStatus;
 bool g_mxFetching = false;
 
+string Mx_ReplayFolder() {
+#if MP4
+    // Replay_Load can open downloaded replays from Maniaplanet's Replays directory.
+    return NormalizeDir(IO::FromUserGameFolder("Replays/slopReplay++ MX"));
+#else
+    return NormalizeDir(IO::FromStorageFolder("maniaexchange"));
+#endif
+}
+
 Net::HttpRequest@ Mx_Request(const string &in endpoint, const string &in uid, uint maxBytes) {
     auto request = Net::HttpRequest();
     request.Method = Net::HttpMethod::Get;
@@ -101,8 +110,8 @@ void Mx_Load(const string &in uidAndId) {
 
 void Mx_LoadInner(const string &in uid, const string &in id) {
     if (!LoadStillWanted() || uid != CurrentMapUid()) return;
-    string folder = IO::FromStorageFolder("maniaexchange/" + uid);
-    string path = folder + "/MX-" + id + ".Replay.Gbx";
+    string folder = Mx_ReplayFolder() + uid + "/";
+    string path = folder + "MX-" + id + ".Replay.Gbx";
     SavedReplay@ header;
     if (IO::FileExists(path)) @header = SavedReplays_ReadHeader(path);
     if (header is null || header.mapUid != uid) {
@@ -148,7 +157,6 @@ void DrawManiaExchangeTab() {
     }
     UI::EndDisabled();
     if (g_mxStatus.Length > 0) UI::TextWrapped(g_mxStatus);
-    if (g_status.Length > 0) UI::TextWrapped(g_status);
     if (g_mxReplays.IsEmpty() || !UI::BeginTable("mx-replays", 3, UI::TableFlags::RowBg)) return;
     UI::TableSetupColumn("Driver", UI::TableColumnFlags::WidthStretch);
     UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 90);
