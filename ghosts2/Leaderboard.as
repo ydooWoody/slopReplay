@@ -22,6 +22,7 @@ const array<string> LbVehicles = {"CanyonCar", "StadiumCar", "ValleyCar", "Lagoo
     "DesertCar", "SnowCar", "RallyCar", "IslandCar", "BayCar", "CoastCar"};
 string g_lbVehicleContext = "";
 string g_lbFetchedContext = "";
+string g_lbAutoContext = "";
 #endif
 uint g_lbOffset = 0;
 bool g_lbFirstRankOmitted = false;
@@ -59,6 +60,7 @@ void Lb_OnMapChanged() {
 #if MP4
     g_lbVehicleContext = "";
     g_lbFetchedContext = "";
+    g_lbAutoContext = "";
 #endif
 }
 
@@ -107,16 +109,38 @@ string Lb_RecordLabel(CGameManialinkFrame@ frame, const string &in controlId) {
     return label is null ? "" : string(label.Value);
 }
 
-// The replay service can return an older nickname. Use the native records
-// panel on the active campaign board when its zone, rank and time agree.
-void Lb_UseRecordsPanelNames(const string &in zone) {
+CGameManiaAppPlayground@ Lb_ClientApp() {
     auto app = App();
-    if (app is null) return;
-    auto network = cast<CGameCtnNetwork>(app.Network);
-    if (network is null || network.ClientManiaAppPlayground is null) return;
-    auto layersOwner = network.ClientManiaAppPlayground;
-    for (uint i = 0; i < layersOwner.UILayers.Length; i++) {
-        auto layer = layersOwner.UILayers[i];
+    auto network = app is null ? null : cast<CGameCtnNetwork>(app.Network);
+    return network is null ? null : network.ClientManiaAppPlayground;
+}
+
+string Lb_ActiveVehicleContext(const string &in campaignContext) {
+    // Some title packs keep the campaign's original context after the player
+    // picks a different car. Only substitute when the title uses vehicle boards.
+    string suffix = campaignContext.EndsWith("2") ? "2" : "";
+    if (LbVehicles.Find(campaignContext.SubStr(0, campaignContext.Length - suffix.Length)) < 0)
+        return campaignContext;
+    auto client = Lb_ClientApp();
+    if (client is null) return campaignContext;
+    for (uint i = 0; i < client.UILayers.Length; i++) {
+        auto layer = client.UILayers[i];
+        if (layer is null || layer.LocalPage is null) continue;
+        auto map = cast<CGameManialinkFrame>(layer.LocalPage.GetFirstChild("FrameMap"));
+        string car = Lb_RecordLabel(map, "LabelCar").Trim();
+        if (LbVehicles.Find(car) >= 0) return car + suffix;
+    }
+    return campaignContext;
+}
+
+// The replay API can return an older nickname. Match the active records
+// panel's zone, rank and time. Keep the replay API's names for tied times
+// since the panel doesn't expose the account IDs that would disambiguate them.
+void Lb_UseRecordsPanelNames(const string &in zone) {
+    auto client = Lb_ClientApp();
+    if (client is null) return;
+    for (uint i = 0; i < client.UILayers.Length; i++) {
+        auto layer = client.UILayers[i];
         if (layer is null || layer.LocalPage is null) continue;
         auto panel = cast<CGameManialinkFrame>(layer.LocalPage.GetFirstChild("FrameRecordsPanel"));
         if (panel is null || Lb_RecordLabel(panel, "LabelRecordsZone").ToLower() != zone.ToLower()) continue;
@@ -127,6 +151,11 @@ void Lb_UseRecordsPanelNames(const string &in zone) {
             if (row is null) continue;
             auto entry = Lb_FindByRank(Text::ParseUInt(Lb_RecordLabel(row, "LabelRank")));
             if (entry is null || FormatTime(entry.score) != Lb_RecordLabel(row, "LabelTime")) continue;
+            uint matchingTimes = 0;
+            for (uint k = 0; k < g_lbEntries.Length; k++) {
+                if (g_lbEntries[k].score == entry.score) matchingTimes++;
+            }
+            if (matchingTimes != 1) continue;
             auto nameFrame = cast<CGameManialinkFrame>(row.GetFirstChild("FrameRecordNickname"));
             string name = Lb_RecordLabel(nameFrame, "LabelNickname");
             string plainName = Text::StripFormatCodes(name);
@@ -197,7 +226,8 @@ void LbFetchInner(uint offset) {
     string zone = Lb_Zone();
     string context = Lb_ScoreContext(rules.DataFileMgr, uid);
 #if MP4
-    string campaignContext = context;
+    string activeContext = Lb_ActiveVehicleContext(context);
+    context = activeContext;
     if (g_lbVehicleContext.Length > 0) context = g_lbVehicleContext;
 #endif
     uint count = Lb_PageSizeAt(offset);
@@ -235,7 +265,8 @@ void LbFetchInner(uint offset) {
         g_lbOffset = offset;
         if (offset == 0) g_lbFirstRankOmitted = g_lbEntries.Length > 0 && g_lbEntries[0].rank == 2;
 #if MP4
-        if (offset == 0 && context == campaignContext) Lb_UseRecordsPanelNames(zone);
+        if (offset == 0 && context == activeContext) Lb_UseRecordsPanelNames(zone);
+        g_lbAutoContext = activeContext;
         g_lbFetchedContext = context;
 #endif
         g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s)";

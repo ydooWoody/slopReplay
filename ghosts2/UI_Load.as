@@ -173,6 +173,7 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
             UI::TableNextRow();
             UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text("" + e.rank);
             UI::TableNextColumn(); UI::Text(e.name.Length > 0 ? e.name : e.login);
+            if (e.login.Length > 0) AddSimpleTooltip("Account: " + e.login);
             UI::TableNextColumn(); UI::Text(FormatTime(e.score));
             UI::TableNextColumn();
             UI::BeginDisabled(stale || g_busy || g_lbBusy || rules is null || e.url.Length == 0);
@@ -189,7 +190,7 @@ bool g_lbUseAlternateVehicleContexts = false;
 string g_lbCustomContext;
 
 void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
-    string native = g_lbFetchedContext;
+    string native = g_lbAutoContext;
     if (g_lbVehicleContext.Length > 0 || native.Length == 0) {
         auto app = App();
         native = app !is null && app.CurrentCampaign !is null ? app.CurrentCampaign.ScoreContext : native;
@@ -199,7 +200,7 @@ void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
     UI::SetNextItemWidth(224);
     if (UI::BeginCombo("Vehicle leaderboard", label)) {
-        if (UI::Selectable("Auto (campaign)", selected.Length == 0)) Lb_SelectVehicle("");
+        if (UI::Selectable("Auto (current car)", selected.Length == 0)) Lb_SelectVehicle("");
         if (Lb_IsMultiVehicle(native) || UI::CollapsingHeader("Vehicle leaderboards")) {
             bool nativeUnsuffixed = LbVehicles.Find(native) >= 0;
             string suffix = nativeUnsuffixed != g_lbUseAlternateVehicleContexts ? "" : "2";

@@ -1,4 +1,4 @@
-# slopReplay++ 1.4.2
+# slopReplay++ 1.4.3
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -32,7 +32,7 @@ The helper runs in the background. Run it again after restarting Windows. When y
 - **Load → Saved replays** shows local `.Replay.Gbx` files for the current map, including Replays Enhanced subfolders. Select a replay to follow it. Use **Refresh** to rescan, **Browse files** to pick a file by path, or **Settings → slopReplay++ → Loading → Replays folder** to change the indexed folder.
 - **Load → ManiaExchange** uses the TM2 ManiaExchange catalog for the exact map version you have open. Click **Fetch this map's replays** to check up to 10 results. The list is cached for 24 hours. **Load** downloads one replay and keeps a local copy for later. Turbo needs the helper to open the downloaded files.
 - **Load → Medal ghosts** has Bronze, Silver, Gold, and Author or RTM. In Turbo's solo campaign, **STM** fetches the original Super Trackmaster replay for 199 maps. On #009 it loads Mebe12's 26.316 recreation. That ghost has no recorded inputs.
-- In TM2 Envimix and Challenge titles, choose a car under **Load → Leaderboard → Vehicle leaderboard**. **Auto** uses the campaign's default board. Use the legacy toggle or **Custom context** if the title uses a different board name.
+- In TM2 Envimix and Challenge titles, choose a car under **Load → Leaderboard → Vehicle leaderboard**. **Auto** uses the active car when the game exposes it and falls back to the campaign board. Hover a leaderboard name to see the account login. Use the legacy toggle or **Custom context** if the title uses a different board name.
 - **Follow** selects the ghost to watch. If you select it before the run starts, it follows as soon as the ghost spawns. Choose a target like Bronze in the TM2 campaign menu or press Enter at Turbo's Insert Coin screen. You can leave your car at spawn. Use **Cam** to switch views. In TM2 you can also enter Cam 7 and Alt+left-click the ghost's car.
 - In TM2 scripted solo and Turbo's solo campaign, use **Playback → Freeze start for ghost review** if the map switches cameras right at the start. Start the run once to get past the game's opening prompt. The extended countdown keeps the car at spawn while you review the ghost. Choose **Start fresh run** to return to driving.
 - Enable **Playback → Show car names** to keep names above cars visible without the game's keyboard shortcut.
