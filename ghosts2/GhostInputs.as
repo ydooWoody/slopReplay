@@ -80,7 +80,7 @@ int spikeDirection = 0;
 array<int> spikeTimes;
 
 int SampleSteeringSpikes(PluginGhost@ ghost, int timeMs, float steer) {
-    if (ghost !is spikeGhost || timeMs < spikeLastTime || timeMs - spikeLastTime > 25
+    if (ghost !is spikeGhost || timeMs < spikeLastTime || timeMs - spikeLastTime > 70
         || timeMs < 0 || g_scrubDragging || spikeFirstTime < 0) {
         @spikeGhost = ghost;
         spikeFirstTime = timeMs;

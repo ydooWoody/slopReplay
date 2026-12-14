@@ -178,6 +178,13 @@ void Analysis_DrawControls(PluginGhost@ ghost, int now) {
         }
         UI::EndPopup();
     }
+    if (S_DrivingHudSpikes) {
+        int spikes = RecordedSpikeCount(FindRecordedInputRun(ghost), now);
+        UI::SameLine();
+        if (spikes >= 0) UI::Text("" + spikes + " steering spikes/s");
+        else UI::TextDisabled("Steering spikes unavailable");
+        AddSimpleTooltip("Counts direction changes in recorded analog steering for this second. Digital inputs and replays without analog steering data have no recorded count.");
+    }
     UI::EndDisabled();
 }
 #endif

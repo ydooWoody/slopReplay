@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 3;
+const int vehicleSchemaVersion = 4;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -143,10 +143,10 @@ static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, i
     {
         int raceTime = ghost.RaceTime?.TotalMilliseconds ?? 0;
         if (ghost.Inputs.IsDefaultOrEmpty || raceTime <= 0) continue;
-        var samples = ReadInputs(ghost);
+        var samples = ReadInputs(ghost, out var analogSteering);
         if (samples.Count == 0) continue;
         yield return new RecordedRun(ghost.GhostLogin ?? "", ghost.GhostNickname ?? "",
-            raceTime, samples, ghost.Inputs.Any(input => input is Steer) ? CountSpikes(samples, raceTime) : [],
+            raceTime, samples, analogSteering.Count > 0 ? CountSpikes(analogSteering, raceTime) : [],
             ReadVehicleSamples(ghost, raceTime), VehicleSchemaVersion: schemaVersion, SteeringNormalized: true);
     }
 }
@@ -159,6 +159,7 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
     {
         if (ghost.SampleData is not { } data) return samples;
         var ratios = ReplayGearRatios(ghost.PlayerModel, out float wheelScale);
+        List<GearEvidence>? evidence = ratios.IsEmpty ? null : [];
         CSceneVehicleCar.Sample? previousCar = null;
         foreach (var sample in data.Samples)
         {
@@ -169,11 +170,11 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime)
             float rpm = car.RPM;
             if (!(speed is >= 0 and <= 2000) || !(rpm is >= 0 and <= 30000)) continue;
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
-            var (gear, confidence) = EstimateGear(car, previousCar, ratios, wheelScale);
-            samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f, gear, confidence));
+            samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f, 0, 0));
+            evidence?.Add(ReadGearEvidence(car, previousCar, wheelScale));
             previousCar = car;
         }
-        if (!ratios.IsEmpty) StabilizeGearEstimates(samples);
+        if (evidence is not null) DecodeGearSequence(samples, evidence, ratios);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
     {
@@ -204,13 +205,13 @@ static ReadOnlySpan<float> ReplayGearRatios(Ident? model, out float wheelScale)
     }
 }
 
-static (byte Gear, byte Confidence) EstimateGear(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous,
-    ReadOnlySpan<float> ratios, float wheelScale)
+static GearEvidence ReadGearEvidence(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale)
 {
     float forward = car.SpeedForward;
     float rpm = car.RPM;
-    if (ratios.IsEmpty || rpm < 2800f || !(forward is >= 25f and <= 600f)
-        || !car.RLOnGround || !car.RROnGround) return default;
+    bool moving = forward >= 18f && forward <= 700f;
+    if (rpm < 2800f || !(forward is >= 25f and <= 600f) || !car.RLOnGround || !car.RROnGround)
+        return new GearEvidence(moving, 0f, 0f, 0f);
 
     float lateral = MathF.Abs(car.SpeedSideward) * 3.6f / forward;
     float wheelSpeed = DrivenWheelSpeed(car, previous, wheelScale);
@@ -220,27 +221,7 @@ static (byte Gear, byte Confidence) EstimateGear(CSceneVehicleCar.Sample car, CS
     if (wheelSpeed > forward * 1.1f || wheelSpeed > 0f && wheelSpeed < forward * 0.9f)
         roadWeight *= 0.60f;
 
-    byte gear = 0;
-    float best = 0f, runnerUp = 0f;
-    for (byte i = 0; i < ratios.Length; i++)
-    {
-        float ratio = ratios[i];
-        float roadError = MathF.Abs(roadRatio / ratio - 1f);
-        float wheelError = MathF.Abs(wheelRatio / ratio - 1f);
-        // Keep neighboring gears' bands disjoint. Confidence reflects signal agreement and ratio fit.
-        float roadScore = roadError <= 0.067f ? roadWeight * (1f - 6f * roadError) : 0f;
-        float wheelScore = wheelError <= 0.067f ? 0.78f * (1f - 6f * wheelError) : 0f;
-        float score = MathF.Max(roadScore, wheelScore) + 0.28f * MathF.Min(roadScore, wheelScore);
-        if (score > best)
-        {
-            runnerUp = best;
-            best = score;
-            gear = (byte)(i + 1);
-        }
-        else runnerUp = MathF.Max(runnerUp, score);
-    }
-    float confidence = best - runnerUp * 0.6f;
-    return confidence >= 0.32f ? (gear, (byte)MathF.Round(confidence * 100f)) : default;
+    return new GearEvidence(true, roadRatio, wheelRatio, roadWeight);
 }
 
 static float DrivenWheelSpeed(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale)
@@ -264,40 +245,94 @@ static float WheelRotationDelta(float current, float previous)
     return delta - wrap * MathF.Round(delta / wrap);
 }
 
-static void StabilizeGearEstimates(List<VehicleSample> samples)
+static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios)
 {
-    const int maxNeighborGapMs = 150, maxHoldMs = 250, maxBridgeMs = 500;
-    var confirmed = new bool[samples.Count];
-    for (int i = 1; i < samples.Count; i++)
-    {
-        var first = samples[i - 1];
-        var sample = samples[i];
-        if (sample.EstimatedGear != 0 && sample.EstimatedGear == first.EstimatedGear
-            && sample.TimeMs - first.TimeMs <= maxNeighborGapMs)
-            confirmed[i - 1] = confirmed[i] = true;
-    }
+    byte[] backtrack = new byte[samples.Count * ratios.Length];
+    var path = new byte[samples.Count];
+    var anchorConfidence = new byte[samples.Count];
+    Span<float> previous = stackalloc float[ratios.Length];
+    Span<float> current = stackalloc float[ratios.Length];
 
-    int last = -1, next = 0;
-    for (int i = 0; i < samples.Count; i++)
+    int start = 0;
+    while (start < samples.Count)
     {
-        if (confirmed[i])
+        if (!evidence[start].Moving)
+        {
+            start++;
+            continue;
+        }
+        int end = start + 1;
+        while (end < samples.Count && evidence[end].Moving
+            && samples[end].TimeMs - samples[end - 1].TimeMs <= 220
+            && MathF.Abs(samples[end].Speed - samples[end - 1].Speed) <= 110f) end++;
+
+        for (int g = 0; g < ratios.Length; g++)
+            previous[g] = evidence[start].Score(ratios[g]);
+        for (int i = start + 1; i < end; i++)
+        {
+            float weight = Math.Clamp((samples[i].TimeMs - samples[i - 1].TimeMs) / 100f, 0.25f, 1.3f);
+            for (int g = 0; g < ratios.Length; g++)
+            {
+                byte preceding = (byte)g;
+                float best = previous[g];
+                for (byte from = 0; from < ratios.Length; from++)
+                {
+                    if (from == g) continue;
+                    // Brief conflicting readings need enough evidence to justify two shifts.
+                    float candidate = previous[from] - (1.20f + 0.32f * (Math.Abs(from - g) - 1));
+                    if (candidate <= best) continue;
+                    best = candidate;
+                    preceding = from;
+                }
+                current[g] = best + weight * evidence[i].Score(ratios[g]);
+                backtrack[i * ratios.Length + g] = preceding;
+            }
+            current.CopyTo(previous);
+        }
+
+        byte gear = 0;
+        for (byte g = 1; g < ratios.Length; g++)
+            if (previous[g] > previous[gear]) gear = g;
+        for (int i = end - 1; i >= start; i--)
+        {
+            path[i] = (byte)(gear + 1);
+            float chosen = evidence[i].Score(ratios[gear]);
+            float alternative = 0f;
+            for (int g = 0; g < ratios.Length; g++)
+                if (g != gear) alternative = MathF.Max(alternative, evidence[i].Score(ratios[g]));
+            float confidence = chosen - alternative * 0.65f;
+            if (confidence >= 0.36f)
+                anchorConfidence[i] = (byte)MathF.Round(confidence * 100f);
+            gear = backtrack[i * ratios.Length + gear];
+        }
+        PublishGearSequence(samples, path, anchorConfidence, start, end);
+        start = end;
+    }
+}
+
+static void PublishGearSequence(List<VehicleSample> samples, byte[] path, byte[] anchors, int start, int end)
+{
+    const int maxHoldMs = 350, maxBridgeMs = 700;
+    int last = -1, next = start;
+    for (int i = start; i < end; i++)
+    {
+        byte gear = path[i];
+        var sample = samples[i];
+        if (anchors[i] != 0)
         {
             last = i;
+            samples[i] = sample with { EstimatedGear = gear, GearConfidence = anchors[i] };
             continue;
         }
 
-        while (next < samples.Count && (next <= i || !confirmed[next])) next++;
-        var sample = samples[i];
-        int age = last < 0 ? int.MaxValue : sample.TimeMs - samples[last].TimeMs;
-        bool bridge = last >= 0 && next < samples.Count && samples[last].EstimatedGear == samples[next].EstimatedGear
-            && samples[next].TimeMs - samples[last].TimeMs <= maxBridgeMs;
-        if (sample.Speed >= 20f && (age <= maxHoldMs || bridge))
-        {
-            int distance = bridge ? Math.Min(age, samples[next].TimeMs - sample.TimeMs) : age;
-            byte confidence = (byte)Math.Clamp(42 - distance / 9, 14, 42);
-            samples[i] = sample with { EstimatedGear = samples[last].EstimatedGear, GearConfidence = confidence };
-        }
-        else samples[i] = sample with { EstimatedGear = 0, GearConfidence = 0 };
+        while (next < end && (next <= i || anchors[next] == 0)) next++;
+        int age = last >= 0 && path[last] == gear ? sample.TimeMs - samples[last].TimeMs : int.MaxValue;
+        int until = next < end && path[next] == gear ? samples[next].TimeMs - sample.TimeMs : int.MaxValue;
+        bool bridge = age != int.MaxValue && until != int.MaxValue && (long)age + until <= maxBridgeMs;
+        if (!bridge && age > maxHoldMs && until > 130) continue;
+        int distance = Math.Min(age, until);
+        byte confidence = (byte)Math.Clamp(43 - distance / 9, 12, 42);
+        samples[i] = sample with { EstimatedGear = gear, GearConfidence = confidence };
     }
 }
 
@@ -317,15 +352,22 @@ static void WriteRuns(string path, IEnumerable<RecordedRun> runs, JsonSerializer
     }
 }
 
-static List<InputSample> ReadInputs(CGameCtnGhost ghost)
+static List<InputSample> ReadInputs(CGameCtnGhost ghost, out List<(int TimeMs, float Steer)> analogSteering)
 {
     var samples = new List<InputSample>();
+    analogSteering = [];
     float steer = 0, throttle = 0, brake = 0;
     foreach (var input in ghost.GetDisplayInputs().OrderBy(input => input.Time.TotalMilliseconds))
     {
         switch (input)
         {
-            case Steer steering: steer = -steering.NormalizedValue; break;
+            case Steer steering:
+                steer = -steering.NormalizedValue;
+                var analogSample = (input.Time.TotalMilliseconds, steer);
+                if (analogSteering.Count > 0 && analogSteering[^1].TimeMs == analogSample.Item1)
+                    analogSteering[^1] = analogSample;
+                else analogSteering.Add(analogSample);
+                break;
             case SteerLeft left: steer = left.Pressed ? -1 : (steer < 0 ? 0 : steer); break;
             case SteerRight right: steer = right.Pressed ? 1 : (steer > 0 ? 0 : steer); break;
             case AccelerateReal gas: throttle = gas.NormalizedValue; break;
@@ -341,7 +383,7 @@ static List<InputSample> ReadInputs(CGameCtnGhost ghost)
     return samples;
 }
 
-static int[] CountSpikes(List<InputSample> samples, int raceTime)
+static int[] CountSpikes(List<(int TimeMs, float Steer)> samples, int raceTime)
 {
     var counts = new int[(raceTime + 999) / 1000];
     float previous = 0;
@@ -362,6 +404,17 @@ static int[] CountSpikes(List<InputSample> samples, int raceTime)
 }
 
 record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
+readonly record struct GearEvidence(bool Moving, float RoadRatio, float WheelRatio, float RoadWeight)
+{
+    public float Score(float gearRatio)
+    {
+        float roadError = MathF.Abs(RoadRatio / gearRatio - 1f);
+        float wheelError = MathF.Abs(WheelRatio / gearRatio - 1f);
+        float road = roadError <= 0.067f ? RoadWeight * (1f - 6f * roadError) : 0f;
+        float wheel = wheelError <= 0.067f ? 0.78f * (1f - 6f * wheelError) : 0f;
+        return MathF.Max(road, wheel) + 0.28f * MathF.Min(road, wheel);
+    }
+}
 record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte EstimatedGear,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte GearConfidence);

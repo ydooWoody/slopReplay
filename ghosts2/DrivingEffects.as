@@ -84,4 +84,25 @@ void DrivingEffects_Draw(UI::DrawList@ draw, const vec2 &in topCenter, float sca
         y += EffectRowHeight * scale * opacity;
     }
 }
+
+void DrivingEffects_DrawBesideHud(const vec2 &in hudTop, float hudWidth, float hudHeight,
+    float bottomEdge, float stackHeight, float scale) {
+    const float margin = 8.0f;
+    float gap = hudHeight > 0.0f ? 7.0f * scale : 0.0f;
+    float roomAbove = hudTop.y - gap - margin;
+    float roomBelow = bottomEdge - hudTop.y - hudHeight - gap - margin;
+    // Choose the side using the HUD position and the maximum stack size, so adding a badge
+    // never flips the stack or pushes the input panel around.
+#if TURBO
+    const uint maxRows = 2;
+#else
+    uint maxRows = DrivingEffectBits.Length;
+#endif
+    bool above = roomAbove >= EffectRowHeight * scale * maxRows || roomAbove >= roomBelow;
+    float badgeScale = Math::Min(scale, (above ? roomAbove : roomBelow) / stackHeight);
+    if (badgeScale <= 0.0f) return;
+    // Draw outside the HUD window's clipping rectangle and under interactive overlay windows.
+    float y = above ? hudTop.y - gap - stackHeight * badgeScale : hudTop.y + hudHeight + gap;
+    DrivingEffects_Draw(UI::GetBackgroundDrawList(), vec2(hudTop.x + hudWidth * 0.5f, y), badgeScale);
+}
 #endif

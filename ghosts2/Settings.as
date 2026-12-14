@@ -127,8 +127,12 @@ bool S_DrivingHudRpm = true;
 bool S_DrivingHudRpmBar = true;
 [Setting category="Driving HUD" name="Show input source"]
 bool S_DrivingHudSource = true;
-[Setting category="Driving HUD" name="Show steering spikes"]
+[Setting category="Driving HUD" name="Show steering spikes" description="Show the recorded analog steering spike rate in the HUD and replay Details."]
 bool S_DrivingHudSpikes = true;
+#if MP4
+[Setting category="Driving HUD" name="Estimate spikes from ghost samples" description="TM2 fallback when recorded inputs are unavailable. Needs one second of uninterrupted playback and can miss changes."]
+bool S_ShowSteeringSpikes = false;
+#endif
 [Setting category="Driving HUD" name="Show effect pop-ups" description="Show active driving effects and recorded Turbo boosts beneath the input display."]
 bool S_DrivingHudEffects = false;
 [Setting category="Driving HUD" name="Horizontal position" min=0 max=1 description="0 is the left edge and 1 is the right edge."]
@@ -147,8 +151,3 @@ vec4 S_DrivingHudBackground = vec4(0.035f, 0.055f, 0.086f, 0.85f);
 bool S_ShowRecordedInputTrace = true;
 #endif
 
-#if MP4
-
-[Setting category="Scrubber" name="Sampled steering spikes per second" description="Experimental rolling rate from displayed steering, using the TMX investigation threshold. Needs one second of uninterrupted playback samples. Can miss recorded input changes."]
-bool S_ShowSteeringSpikes = false;
-#endif

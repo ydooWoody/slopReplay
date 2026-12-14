@@ -299,6 +299,13 @@ Json::Value@ RecordedSampleAt(Json::Value@ run, int timeMs) {
     return RecordedEntryAt(run["inputs"], timeMs);
 }
 
+int RecordedSpikeCount(Json::Value@ run, int timeMs) {
+    if (run is null || timeMs < 0 || !run.HasKey("spikes")) return -1;
+    auto counts = run["spikes"];
+    uint second = uint(timeMs) / 1000;
+    return second < counts.Length ? int(counts[second]) : -1;
+}
+
 Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs) {
     uint index;
     return RecordedEntryAt(events, timeMs, index);

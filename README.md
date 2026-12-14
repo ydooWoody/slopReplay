@@ -1,4 +1,4 @@
-# slopReplay++ 1.3.4
+# slopReplay++ 1.3.5
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -43,9 +43,11 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 The HUD can show your inputs while driving and the ghost's inputs while reviewing. **Recorded inputs** indicates that the HUD is reading events from a replay file. Live driving uses VehicleState. Under **Settings → slopReplay++ → Driving HUD**, you can toggle the input pad, percentages, speed, gear, RPM number and bar, input source, and steering spike rate independently. The same panel has position, size, and color settings. If Dashboard is also enabled, you can disable it in Openplanet to show one input HUD.
 
-The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when they are available. The updated ReplayInputs helper estimates ghost gears from recorded RPM, forward speed, and driven-wheel rotation. Amber marks low confidence and mint marks high confidence. White indicates a gear supplied by the game. The estimator covers stock Stadium and Canyon and the Bay and Canyon cars in Nadeo Envimix. **G–** indicates that there is no usable gear reading.
+The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when they are available. The updated ReplayInputs helper estimates ghost gears from recorded RPM, forward speed, and driven-wheel rotation. It evaluates the sequence before playback and uses evidence around short gaps to keep the readout steady. Amber marks low confidence and mint marks high confidence. White indicates a gear supplied by the game. The estimator covers stock Stadium and Canyon and the Bay and Canyon cars in Nadeo Envimix. **G–** indicates that there is no usable gear reading.
 
-Enable **Driving HUD → Show effect pop-ups** to see Turbo, Freewheeling, and the other car effects supported by each game as they happen. The pop-ups use the game's vehicle state while driving and recorded Turbo samples while reviewing a ghost with the updated ReplayInputs helper.
+**Show steering spikes** adds the recorded analog spike rate to the HUD and replay **Details**. Digital steering and ghosts without recorded analog data have no recorded rate. In TM2, enable **Estimate spikes from ghost samples** under **Driving HUD** to try a sampled rate when recorded inputs are unavailable. The sampled rate appears with a tilde after a second of uninterrupted playback.
+
+Enable **Driving HUD → Show effect pop-ups** to see Turbo, Freewheeling, and the other car effects supported by each game as they happen. The badges stack above the input panel, or below it when the panel is near the top of the screen. The panel stays in place while badges come and go. The pop-ups use the game's vehicle state while driving and recorded Turbo samples while reviewing a ghost with the updated ReplayInputs helper.
 
 The scrubber can hide during normal driving. Open the Openplanet overlay and move the pointer to the bottom center to show it again.
 
