@@ -131,11 +131,11 @@ void DrawReplayFileBrowser() {
 // Leaderboard records -> ghost download -> RaceGhost_Add (flow credited to FortTM, see Leaderboard.as).
 void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     // First draws for this map: fetch its board by itself (the cache was dropped on the map change).
-    if (rules !is null && CurrentMapUid().Length > 0 && Lb_WantAutoFetch()) Lb_AutoFetch();
+    if (rules !is null && CurrentMapUid().Length > 0 && Lb_WantAutoFetch()) Lb_Fetch(0);
     UI::AlignTextToFramePadding();
-    UI::Text(LbIsZoned ? Lb_Zone() : "Map records");
+    UI::Text(LbIsZoned ? Lb_Zone() : "Friends");
     UI::SameLine();
-    UI::BeginDisabled(rules is null || g_lbBusy);
+    UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
     if (UI::Button(Icons::Globe + " Fetch")) Lb_Fetch(0);
     AddSimpleTooltip(LbIsZoned ? "Fetch records for this map and campaign" : "Fetch records for this map");
     // Turbo's board is a single local table: paging controls there would only ever refetch the same rows.
@@ -157,6 +157,8 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
 #if MP4
     DrawLeaderboardVehicles(rules);
 #endif
+    if (g_lbFirstRankOmitted && g_lbOffset == 0)
+        UI::TextDisabled("TM2's replay list starts at #2 for this board.");
     if (g_lbEntries.Length == 0) return;
     bool stale = g_lbMapUid != CurrentMapUid();
     if (stale) UI::Text("\\$fc4Fetched for another map - fetch again.");

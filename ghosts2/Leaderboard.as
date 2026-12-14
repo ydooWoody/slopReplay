@@ -24,28 +24,16 @@ string g_lbVehicleContext = "";
 string g_lbFetchedContext = "";
 #endif
 uint g_lbOffset = 0;
+bool g_lbFirstRankOmitted = false;
 bool g_lbBusy = false;
 string g_lbStatus = "";
 string g_lbForMapUid = "";
-// Automatic fetch for a new map, from the Load tab. Right after a map load the game answers
-// "Unable to update leaderboard" for a good ten seconds (measured on A03: fetches at +0 / +4 / +8 s all
-// failed, one at ~+16 s succeeded), so this retries over about half a minute before giving up; the Fetch
-// button is always there, and it never runs more than LbAutoMaxTries times per map.
-uint g_lbAutoTries = 0;
-uint g_lbAutoNextAt = 0;
-const uint LbAutoMaxTries = 6;
-const uint LbAutoRetryMs = 6000;
+bool g_lbAutoFetched = false;
 
 uint Lb_PageSize() { return Math::Clamp(S_LeaderboardCount, 1, 50); }
 
 bool Lb_WantAutoFetch() {
-    return !g_lbBusy && g_lbEntries.Length == 0 && g_lbAutoTries < LbAutoMaxTries && Time::Now >= g_lbAutoNextAt;
-}
-
-void Lb_AutoFetch() {
-    g_lbAutoTries++;
-    g_lbAutoNextAt = Time::Now + LbAutoRetryMs;
-    Lb_Fetch(0);
+    return !g_lbBusy && g_lbEntries.Length == 0 && !g_lbAutoFetched;
 }
 
 // The cached list belongs to one map. Dropped as soon as the map changes so a stale board is never shown
@@ -54,9 +42,9 @@ void Lb_OnMapChanged() {
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
     g_lbMapUid = "";
     g_lbOffset = 0;
+    g_lbFirstRankOmitted = false;
     g_lbStatus = "";
-    g_lbAutoTries = 0;
-    g_lbAutoNextAt = 0;
+    g_lbAutoFetched = false;
 #if MP4
     g_lbVehicleContext = "";
     g_lbFetchedContext = "";
@@ -64,8 +52,7 @@ void Lb_OnMapChanged() {
 }
 
 #if TURBO
-// Turbo's board is the map's own record table (medals + your record), read locally - there is no zone to
-// pick and no second page, so naming a zone here would be a lie the UI then repeats.
+// Turbo exposes friends' records as a single list without global ranks or zones.
 const bool LbIsZoned = false;
 string Lb_Zone() { return "this map"; }
 #else
@@ -118,18 +105,19 @@ void Lb_SelectVehicle(const string &in context) {
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
     g_lbMapUid = "";
     g_lbOffset = 0;
+    g_lbFirstRankOmitted = false;
     g_lbStatus = "";
-    g_lbAutoTries = 0;
-    g_lbAutoNextAt = 0;
     Lb_Fetch(0);
 }
 #endif
 #endif
 
 void Lb_Fetch(uint offset) {
-    if (g_lbBusy) return;
-    g_lbBusy = true;
+    if (g_lbBusy || g_busy) return;
     g_lbForMapUid = CurrentMapUid();
+    if (g_lbForMapUid.Length == 0) return;
+    g_lbBusy = true;
+    g_lbAutoFetched = true;
     startnew(CoroutineFuncUserdataString(Lb_FetchCoro), "" + offset);
 }
 
@@ -146,49 +134,13 @@ void Lb_FetchCoro(const string &in offsetStr) {
 
 void LbFetchInner(uint offset) {
 #if TURBO
-    // Turbo has no MapLeaderBoard_GetPlayerList. DataMgr.RetrieveRecords(MapInfo, UserId) fills
-    // DataMgr.Records - the map's record table, medals included - and every row carries a GhostUrl that
-    // GhostRetrieve accepts, so this is Turbo's leaderboard. It is one page, so `offset` is ignored.
-    auto dm = DataMgr();
-    if (dm is null) { g_lbStatus = "No DataMgr."; return; }
-    auto map = CurrentMap();
-    if (map is null || map.MapInfo is null) { g_lbStatus = "No map loaded."; return; }
-    string uid = CurrentMapUid();
-    g_lbStatus = "Fetching this map's records ...";
-    dm.RetrieveRecords(map.MapInfo, LocalUserId());
-    uint deadline = Time::Now + 20000;
-    while (dm.LatestResult == CGameDataManagerScript::EResult::Running && Time::Now < deadline && LbFetchStillWanted()) yield();
-    if (!LbFetchStillWanted()) { g_lbStatus = "Abandoned: you left the map."; return; }
-    if (dm.LatestResult != CGameDataManagerScript::EResult::Finished_Ok) {
-        g_lbStatus = "RetrieveRecords: " + tostring(dm.LatestResult);
-        return;
-    }
+    string uid = g_lbForMapUid;
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
-    uint limit = Lb_PageSize();
-    for (uint i = 0; i < dm.Records.Length && g_lbEntries.Length < limit; i++) {
-        auto r = dm.Records[i];
-        if (r is null) continue;
-        // Your own record comes back with an empty name; an unlabelled row reads as a broken entry.
-        string rn = string(r.Name);
-        if (Lb_IsTurboMedalRecord(r, rn)) continue;
-        LbEntry e;
-        e.rank = g_lbEntries.Length + 1;
-        if (Text::StripFormatCodes(rn).Length == 0) rn = LocalPlayerName();
-        if (rn.Length == 0) rn = "(your record)";
-        e.name = Text::OpenplanetFormatCodes(rn);
-        e.plainName = Text::StripFormatCodes(rn);
-        e.score = r.Time;
-        e.fileName = r.GhostName;
-        e.url = r.GhostUrl;
-        g_lbEntries.InsertLast(e);
-    }
-    g_lbMapUid = uid;
-    g_lbZone = "map";
-    g_lbOffset = 0;
-    uint mapRecords = g_lbEntries.Length;
-    string buddyStatus = Lb_AddTurboBuddyRecords(uid);
+    g_lbStatus = Lb_AddTurboBuddyRecords(uid);
     if (!LbFetchStillWanted()) return;
-    g_lbStatus = "" + mapRecords + " local record(s) · " + buddyStatus;
+    g_lbMapUid = uid;
+    g_lbZone = "friends";
+    g_lbOffset = 0;
 #else
     auto rules = CurrentRules();
     if (rules is null || rules.ScoreMgr is null) { g_lbStatus = "No ScoreMgr (not in a race)."; return; }
@@ -201,7 +153,10 @@ void LbFetchInner(uint offset) {
 #endif
     uint count = Lb_PageSize();
     g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
-    auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), offset, count);
+    // The native list can start at rank 2 even for offset zero. Keep its real
+    // ranks and advance the next page past the last record we actually displayed.
+    uint fromIndex = offset > 0 && g_lbFirstRankOmitted ? offset + 1 : offset;
+    auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(LocalUserId(), uid, context, wstring(zone), fromIndex, count);
     if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
     uint deadline = Time::Now + 20000;
     while (task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
@@ -229,10 +184,12 @@ void LbFetchInner(uint offset) {
         g_lbMapUid = uid;
         g_lbZone = zone;
         g_lbOffset = offset;
+        if (offset == 0) g_lbFirstRankOmitted = g_lbEntries.Length > 0 && g_lbEntries[0].rank == 2;
 #if MP4
         g_lbFetchedContext = context;
 #endif
-        g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s) from #" + (offset + 1);
+        g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s)";
+        if (g_lbEntries.Length > 0) g_lbStatus += " from #" + g_lbEntries[0].rank;
         if (context.Length > 0) g_lbStatus += " · " + context;
     } else {
         g_lbStatus = "Leaderboard request failed: " + string(task.ErrorDescription);
@@ -243,17 +200,8 @@ void LbFetchInner(uint offset) {
 }
 
 #if TURBO
-bool Lb_IsTurboMedalRecord(CGameHighScore@ record, const string &in name) {
-    string label = Text::StripFormatCodes(name).Trim().ToLower();
-    for (uint level = 1; level <= 4; level++) {
-        if (label == MedalName(level) && int(record.Time) == Turbo_MedalTime(level)) return true;
-    }
-    return false;
-}
-
 string Lb_AddTurboBuddyRecords(const string &in uid) {
     auto scores = ScoreMgr();
-    if (g_lbEntries.Length >= Lb_PageSize()) return "page full";
     if (scores is null) return "friends records unavailable";
     auto title = TitleManiaApp();
     if (title !is null && title.ScoreMgr !is null && title.DataMgr !is null) {
@@ -274,10 +222,13 @@ int Lb_QueryTurboBuddyRecords(CGameScoreAndLeaderBoardManagerScript@ scores, MwI
     bool ready = LbFetchStillWanted() && task.HasSucceeded;
     int added = 0;
     if (ready) {
+        task.SortByOpponentRecordTime();
+        string localLogin = GetLocalLogin();
         uint limit = Lb_PageSize();
         for (uint i = 0; i < task.BuddiesChallengeRecord.Length && g_lbEntries.Length < limit; i++) {
             auto record = task.BuddiesChallengeRecord[i];
-            if (record is null || record.OpponentRecordTime == 0 || record.OpponentRecordUrl.Length == 0) continue;
+            if (record is null || record.OpponentRecordTime == 0 || record.OpponentRecordUrl.Length == 0
+                || (localLogin.Length > 0 && record.OpponentLogin == localLogin)) continue;
             LbEntry entry;
             entry.rank = g_lbEntries.Length + 1;
             entry.login = record.OpponentLogin;

@@ -1,4 +1,4 @@
-# slopReplay++ 1.4.0
+# slopReplay++ 1.4.1
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -28,9 +28,9 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 ## Review a run
 
-- **Load → Leaderboard** adds your PB or a numbered map record. The leaderboard shows up to 50 records at a time and only downloads a replay when you choose it. If a ghost is queued, restart the run to bring it onto the track.
+- **Load → Leaderboard** shows up to 50 numbered records at a time. TM2 shows the selected zone and vehicle board. Turbo shows the fastest available friends' records. **Load my PB** loads your personal best. The plugin downloads a replay when you choose it. If a ghost is queued, restart the run to bring it onto the track.
 - **Load → Saved replays** shows local `.Replay.Gbx` files for the current map, including Replays Enhanced subfolders. Select a replay to follow it. Use **Refresh** to rescan, **Browse files** to pick a file by path, or **Settings → slopReplay++ → Loading → Replays folder** to change the indexed folder.
-- **Load → ManiaExchange** finds downloadable runs for the exact map version you have open. Click **Fetch this map's replays**, then **Load** next to a run. It uses the TM2 ManiaExchange catalog. Turbo can use this tab for maps with the same UID on that catalog and needs the helper to open the downloaded files.
+- **Load → ManiaExchange** uses the TM2 ManiaExchange catalog for the exact map version you have open. Click **Fetch this map's replays** to check up to 10 results. The list is cached for 24 hours. **Load** downloads one replay and keeps a local copy for later. Turbo needs the helper to open the downloaded files.
 - **Load → Medal ghosts** has Bronze, Silver, Gold, and Author or RTM. In Turbo's solo campaign, **STM** fetches the original Super Trackmaster replay for 199 maps. On #009 it loads Mebe12's 26.316 recreation. That ghost has no recorded inputs.
 - In TM2 Envimix and Challenge titles, choose a car under **Load → Leaderboard → Vehicle leaderboard**. **Auto** uses the campaign's default board. Use the legacy toggle or **Custom context** if the title uses a different board name.
 - **Follow** selects the ghost to watch. If you select it before the run starts, it follows as soon as the ghost spawns. Choose a target like Bronze in the TM2 campaign menu or press Enter at Turbo's Insert Coin screen. You can leave your car at spawn. Use **Cam** to switch views. In TM2 you can also enter Cam 7 and Alt+left-click the ghost's car.
