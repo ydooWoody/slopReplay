@@ -48,19 +48,20 @@ void Analysis_JumpInput(PluginGhost@ ghost, Json::Value@ run, int now, bool brak
 }
 
 void Analysis_DrawLoop(PluginGhost@ ghost, int now) {
-    string label = analysisLoopEnabled ? "Loop ON" : "A/B loop";
+    string label = analysisLoopEnabled ? "Loop active" : "Loop section";
     if (UI::Button(label + "##analysis-loop")) UI::OpenPopup("analysis-loop-popup");
+    AddSimpleTooltip("Mark the start and end of a section, then repeat it.");
     if (!UI::BeginPopup("analysis-loop-popup")) return;
     string start = analysisLoopStart < 0 ? "—" : FormatTime(uint(analysisLoopStart));
     string end = analysisLoopEnd < 0 ? "—" : FormatTime(uint(analysisLoopEnd));
     UI::Text("A " + start + "     B " + end);
-    if (UI::Button("Set A at playhead")) {
+    if (UI::Button("Set start here")) {
         analysisLoopStart = now;
         if (analysisLoopEnd < now + 100) analysisLoopEnd = -1;
         analysisLoopEnabled = false;
     }
     UI::BeginDisabled(analysisLoopStart < 0 || now < analysisLoopStart + 100);
-    if (UI::Button("Set B at playhead")) analysisLoopEnd = now;
+    if (UI::Button("Set end here")) analysisLoopEnd = now;
     UI::EndDisabled();
     UI::BeginDisabled(analysisLoopStart < 0 || analysisLoopEnd < 0);
     if (UI::Button(analysisLoopEnabled ? "Stop loop" : "Play loop")) {
@@ -82,16 +83,18 @@ void Analysis_DrawLoop(PluginGhost@ ghost, int now) {
 void Analysis_DrawCompare(PluginGhost@ ghost) {
     vec2 anchor = UI::GetCursorScreenPos();
     if (UI::Button("Compare splits")) UI::OpenPopup("analysis-compare-popup");
+    AddSimpleTooltip("Compare checkpoint times and current inputs with another ghost.");
     // Selecting the reference expands the popup. Keep its bottom above the scrubber.
     UI::SetNextWindowPos(int(anchor.x), int(anchor.y - 5.0f), UI::Cond::Always, 0, 1);
     if (!UI::BeginPopup("analysis-compare-popup")) return;
-    auto members = Lock_Members();
+    auto members = Ghosts_ViewerRows();
     if (analysisReference is ghost || members.FindByRef(analysisReference) < 0) @analysisReference = null;
     string preview = analysisReference is null ? "Choose a reference ghost" : analysisReference.DisplayName();
     if (UI::BeginCombo("##analysis-reference", preview)) {
         for (uint i = 0; i < members.Length; i++) {
             auto other = members[i];
-            if (other is ghost || other.raceTime == 0 || other.raceTime == 0xffffffff) continue;
+            if (other is ghost || Ghosts_SameReplay(ghost, other) || !Lock_IsMember(other)
+                || other.raceTime == 0 || other.raceTime == 0xffffffff) continue;
             if (UI::Selectable(other.DisplayName() + "  " + FormatTime(other.raceTime) + "##compare" + i,
                 other is analysisReference)) @analysisReference = other;
         }
@@ -132,7 +135,7 @@ void Analysis_DrawInputSnapshot(PluginGhost@ ghost) {
         UI::TextDisabled("Recorded inputs unavailable at this time");
         return;
     }
-    int steer = int(Math::Round(Math::Clamp(float(input["steer"]), -1.0f, 1.0f) * 100.0f));
+    int steer = int(Math::Round(RecordedSteering(run, input) * 100.0f));
     int throttle = int(Math::Round(Math::Clamp(float(input["throttle"]), 0.0f, 1.0f) * 100.0f));
     int brake = int(Math::Round(Math::Clamp(float(input["brake"]), 0.0f, 1.0f) * 100.0f));
     string steering = steer == 0 ? "Centered" : (steer < 0 ? "Left " : "Right ") + int(Math::Abs(steer)) + "%";
@@ -163,6 +166,7 @@ void Analysis_DrawControls(PluginGhost@ ghost, int now) {
     Analysis_DrawCompare(ghost);
     UI::SameLine();
     if (UI::Button("Jump to input")) UI::OpenPopup("analysis-input-popup");
+    AddSimpleTooltip("Seek to a braking or throttle-release event from the recording.");
     if (UI::BeginPopup("analysis-input-popup")) {
         auto run = FindRecordedInputRun(ghost);
         if (run is null) UI::TextDisabled("Recorded inputs unavailable for this ghost");

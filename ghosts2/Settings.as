@@ -97,15 +97,23 @@ uint S_SpectateFollowCam = 1;
 
 #if TURBO
 [Setting category="Spectate" name="Spectator camera" description="Which of the playground's own cameras follows the ghost. Turbo does not have MP4's SpectatorForceCameraType; it selects a camera out of CGameControlCameraMaster.ManagedCams, and which ones exist depends on the playground - the scrubber's camera button cycles the ones this map actually offers, including the free camera. Blank leaves the game's current choice alone."]
-string S_TurboSpectateCam = "";
+string S_TurboSpectateCam = "Cam 1";
+[Setting category="Spectate" name="Show experimental chase cameras"]
+bool S_ShowExperimentalChase = false;
 #endif
 
 [Setting category="Spectate" name="Also set UISequence = EndRound" description="Mirrors Nadeo's StartReplaySequence(). May fight the running mode script; off by default."]
 bool S_SpectateEndRoundSequence = false;
 
 #if MP4 || TURBO
-[Setting category="Scrubber" name="Show ghost inputs"]
+[Setting category="Driving HUD" name="Show during ghost review"]
 bool S_ShowGhostInputs = true;
+[Setting category="Driving HUD" name="Show while driving"]
+bool S_ShowDrivingHud = true;
+[Setting category="Driving HUD" name="Horizontal position" min=0 max=1 description="0 is the left edge and 1 is the right edge."]
+float S_DrivingHudX = 0.08f;
+[Setting category="Driving HUD" name="Vertical position" min=0 max=1 description="0 is the top edge and 1 is the bottom edge."]
+float S_DrivingHudY = 0.80f;
 [Setting category="Scrubber" name="Show recorded input trace" description="Show steering direction and braking over the full run beneath the scrubber."]
 bool S_ShowRecordedInputTrace = true;
 #endif

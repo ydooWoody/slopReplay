@@ -2,12 +2,13 @@
 name     = "slopReplay++"
 author   = "XertroV"
 category = "Utilities"
-version  = "1.0.0-rc.2"
+version  = "1.1.0-rc.1"
 
 [script]
 #__DEFINES__
 module = "Ghosts2"
 exports = ["Exports.as"]
+optional_dependencies = ["VehicleState"]
 timeout = 5000
 
 

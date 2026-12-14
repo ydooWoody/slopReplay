@@ -36,11 +36,11 @@ void DrawGhostsTab() {
 
     DrawRestartOffer();
     UI::Separator();
-    DrawRaceGhostsTable(race, rules);
-    UI::Separator();
     DrawPluginGhostsTable(rules);
-    UI::Separator();
-    DrawEngineGhosts();
+    if (UI::CollapsingHeader("Engine diagnostics")) {
+        DrawRaceGhostsTable(race, rules);
+        DrawEngineGhosts();
+    }
 }
 
 // A ghost added mid-lap is queued until the next spawn. Rather than take the lap away, offer the restart.
@@ -98,8 +98,9 @@ void DrawRaceGhostsTable(CTrackManiaRace@ race, CTrackManiaRaceRules@ rules) {
 }
 
 void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
-    UI::SeparatorText("Loaded by slopReplay++");
-    if (g_ghosts.Length == 0) {
+    UI::SeparatorText("Available ghosts");
+    auto ghosts = Ghosts_ViewerRows();
+    if (ghosts.Length == 0) {
         UI::TextDisabled("(none - use the Load tab)");
         return;
     }
@@ -113,8 +114,8 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
     UI::TableHeadersRow();
 
     PluginGhost@ toRemove = null;
-    for (uint i = 0; i < g_ghosts.Length; i++) {
-        auto pg = g_ghosts[i];
+    for (uint i = 0; i < ghosts.Length; i++) {
+        auto pg = ghosts[i];
         UI::PushID("pg" + i);
         UI::TableNextRow();
         UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text(pg.DisplayName());
@@ -185,13 +186,15 @@ void DrawPlaybackTab() {
     bool anyPlaying = false;
     for (uint i = 0; i < members.Length; i++) if (!members[i].paused) anyPlaying = true;
 
-    if (UI::Button((locked ? "\\$8f8" + Icons::Lock + " Locked" : Icons::Unlock + " Unlocked") + "##lockall", vec2(100, 0))) Lock_Set(!locked);
-    AddSimpleTooltip(locked ? "Every started ghost is driven together and kept in sync. Click to control ghosts individually." : "Ghosts are controlled individually. Click to lock them together.");
+    if (UI::Button((locked ? "Linked" : "Solo controls") + "##lockall", vec2(100, 0))) Lock_Set(!locked);
+    AddSimpleTooltip(locked ? "All started ghosts scrub, pause and change speed together. Click to control one at a time."
+        : "Controls affect one ghost at a time. Click to link playback for all started ghosts.");
     UI::SameLine();
     UI::BeginDisabled(members.Length == 0);
     if (UI::Button((anyPlaying ? Icons::Pause + " Pause all" : Icons::Play + " Resume all") + "##allpp", vec2(110, 0))) {
         for (uint i = 0; i < members.Length; i++) TimeCtl_SetPaused(members[i], anyPlaying);
     }
+    AddSimpleTooltip("Pause or resume every started ghost, even with solo controls on.");
     UI::SameLine();
     if (UI::Button(Icons::Undo + " Release all##allsync")) {
         for (uint i = 0; i < members.Length; i++) TimeCtl_Release(members[i]);
@@ -218,8 +221,7 @@ void DrawPlaybackTab() {
     UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 136);
     UI::TableSetupColumn("State", UI::TableColumnFlags::WidthFixed, 60);
     UI::TableHeadersRow();
-    DrawPlaybackRows(g_ghosts, "pb");
-    DrawPlaybackRows(g_engineGhosts, "pe");
+    DrawPlaybackRows(Ghosts_ViewerRows(), "pb");
     UI::EndTable();
 }
 

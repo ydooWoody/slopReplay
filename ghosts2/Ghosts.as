@@ -203,6 +203,46 @@ PluginGhost@ Ghosts_FindByInstId(uint instId) {
     for (uint i = 0; i < g_engineGhosts.Length; i++) if (g_engineGhosts[i].instId == instId) return g_engineGhosts[i];
     return null;
 }
+
+bool Ghosts_SameReplay(PluginGhost@ a, PluginGhost@ b) {
+    if (a.offsetMs != b.offsetMs || a.raceTime != b.raceTime || a.raceTime == 0 || a.raceTime >= 0x7fffffff) return false;
+    if (a.ghost !is null && a.ghost is b.ghost) return true;
+    if (a.ctnPtr != 0 && a.ctnPtr == b.ctnPtr) return true;
+    string aLogin = a.recordedLeaderboardLogin, bLogin = b.recordedLeaderboardLogin;
+    if (aLogin.Length == 0 && a.ctn !is null) aLogin = a.ctn.GhostLogin;
+    if (bLogin.Length == 0 && b.ctn !is null) bLogin = b.ctn.GhostLogin;
+    if (aLogin.Length > 0 && bLogin.Length > 0) return aLogin == bLogin;
+    string name = Text::StripFormatCodes(a.nickname).Trim().ToLower();
+    return name.Length > 0 && name == Text::StripFormatCodes(b.nickname).Trim().ToLower();
+}
+
+int Ghosts_ViewerPriority(PluginGhost@ ghost) {
+    if (g_specActive && ghost.instId != 0 && ghost.instId == g_specInstId) return 5;
+    if (CamTarget_GhostHasVis(ghost)) return ghost is g_scrubGhost ? 4 : 3;
+    if (ghost is g_scrubGhost) return 2;
+    return ghost.inRace ? 1 : 0;
+}
+
+void Ghosts_AddViewerRows(array<PluginGhost@>@ rows, array<PluginGhost@>@ source) {
+    for (uint i = 0; i < source.Length; i++) {
+        auto ghost = source[i];
+        bool matched = false;
+        for (uint j = 0; j < rows.Length; j++) {
+            if (!Ghosts_SameReplay(ghost, rows[j])) continue;
+            if (Ghosts_ViewerPriority(ghost) > Ghosts_ViewerPriority(rows[j])) @rows[j] = ghost;
+            matched = true;
+            break;
+        }
+        if (!matched) rows.InsertLast(ghost);
+    }
+}
+
+array<PluginGhost@>@ Ghosts_ViewerRows() {
+    array<PluginGhost@> rows;
+    Ghosts_AddViewerRows(rows, g_ghosts);
+    Ghosts_AddViewerRows(rows, g_engineGhosts);
+    return rows;
+}
 uint g_lastScan = 0;
 
 // --- mutations -------------------------------------------------------------
@@ -213,6 +253,14 @@ PluginGhost@ Ghosts_Add(CGameGhostScript@ g, const string &in source, bool displ
     auto pg = PluginGhost(g, source);
     pg.displayAsPlayerBest = displayAsPlayerBest;
     pg.offsetMs = offsetMs;
+    for (uint i = 0; i < g_ghosts.Length; i++) {
+        auto existing = g_ghosts[i];
+        if (existing.instId != 0 && existing.inRace && existing.offsetMs == offsetMs
+            && (existing.ghost is g || (existing.source == source && Ghosts_SameReplay(existing, pg)))) {
+            Scrubber_AutoOpen(existing);
+            return existing;
+        }
+    }
     if (!Ghosts_PushToRace(pg)) {
         warn("RaceGhost_Add failed for " + pg.nickname);
         return null;
@@ -478,8 +526,7 @@ void Ghosts_DropReplacedAdopted(const array<uint>@ raceInstIds) {
         if (!old.adopted || old.inRace || raceInstIds.Find(old.instId) >= 0 || old.ghost is null) continue;
         for (uint j = 0; j < g_ghosts.Length; j++) {
             auto replacement = g_ghosts[j];
-            if (replacement.ghost !is old.ghost || replacement.offsetMs != old.offsetMs
-                || raceInstIds.Find(replacement.instId) < 0) continue;
+            if (raceInstIds.Find(replacement.instId) < 0 || !Ghosts_SameReplay(replacement, old)) continue;
             if (g_scrubGhost is old) Scrubber_Open(replacement);
             TimeCtl_Release(old);
             g_ghosts.RemoveAt(uint(i));

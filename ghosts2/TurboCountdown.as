@@ -50,7 +50,7 @@ void TurboReview_Draw() {
         UI::SameLine();
         if (UI::Button("Start fresh run")) TurboReview_End(true);
     } else if (CurrentModeName() == "TMC_CampaignSolo" && Race_RunStarted()) {
-        if (UI::Button("Review before GO")) {
+        if (UI::Button("Freeze start for ghost review")) {
             Spectate_StopEx(false);
             auto rules = CurrentRules();
             if (Race_SpawnLocal(TurboReviewCountdownMs)) {
@@ -58,7 +58,7 @@ void TurboReview_Draw() {
                 turboReviewPendingUntil = Time::Now + 8000;
             }
         }
-        AddSimpleTooltip("Restart with a two-minute countdown for reviewing ghosts");
+        AddSimpleTooltip("Restarts with a two-minute countdown. Your car stays at spawn so the map's auto-camera trigger does not fire, while you can scrub and follow ghosts.");
     }
 }
 #endif

@@ -190,7 +190,7 @@ void BuildRecordedInputTrace(Json::Value@ run, int duration) {
         if (end <= start) continue;
         int first = int(int64(start) * RecordedTraceBins / duration);
         int last = int(int64(end - 1) * RecordedTraceBins / duration);
-        float steer = Math::Clamp(float(sample["steer"]), -1.0f, 1.0f);
+        float steer = RecordedSteering(run, sample);
         float brake = Math::Clamp(float(sample["brake"]), 0.0f, 1.0f);
         for (int bin = first; bin <= last; bin++) {
             recordedTraceLeft[bin] = Math::Max(recordedTraceLeft[bin], -steer);
@@ -255,26 +255,10 @@ Json::Value@ RecordedEntryAt(Json::Value@ events, int timeMs) {
     return low == 0 ? null : events[low - 1];
 }
 
-void DrawRecordedInputRun(PluginGhost@ ghost, Json::Value@ run, int timeMs) {
-    float steering = 0, throttle = 0, brake = 0;
-    auto sample = RecordedSampleAt(run, timeMs);
-    if (sample !is null) {
-        steering = float(sample["steer"]);
-        throttle = float(sample["throttle"]);
-        brake = float(sample["brake"]);
-    }
-
-    auto spikes = run["spikes"];
-    uint second = uint(timeMs) / 1000;
-    string label = "Recorded inputs";
-#if MP4
-    bool showSpikes = S_ShowSteeringSpikes;
-#else
-    bool showSpikes = true;
-#endif
-    if (showSpikes && second < spikes.Length) label += "     Steering spikes this second: " + int(spikes[second]);
-    UI::Text(label);
-    DrawRecordedInputTrace(ghost, run, timeMs);
-    DrawGhostInputPanel(steering, throttle, brake);
+float RecordedSteering(Json::Value@ run, Json::Value@ sample) {
+    float steer = Math::Clamp(float(sample["steer"]), -1.0f, 1.0f);
+    // Old caches stored the analog game's steering sign. Digital left/right
+    // were already normalized. A per-second spike array identifies analog runs.
+    return !run.HasKey("steeringNormalized") && run["spikes"].Length > 0 ? -steer : steer;
 }
 #endif

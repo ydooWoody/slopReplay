@@ -192,7 +192,7 @@ array<string> CamTarget_TurboCameraChoices() {
         if (CamTarget_TurboCamIndex(TurboNumberedCameras[i]) >= 0)
             choices.InsertLast(TurboNumberedCameras[i]);
     }
-    if (CamTarget_TurboCamIndex("Free") >= 0) {
+    if (S_ShowExperimentalChase && CamTarget_TurboCamIndex("Free") >= 0) {
         choices.InsertLast(TurboGhostChase);
         choices.InsertLast(TurboGhostChaseClose);
     }

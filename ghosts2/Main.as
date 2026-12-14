@@ -9,6 +9,9 @@ const string MenuTitle = "\\$dd5" + Icons::HandPointerO + "\\$z " + PluginName;
 void Main() {
     trace("slopReplay++ loaded");
     g_lockAll = S_ScrubLockDefault;
+#if TURBO
+    if (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)) S_TurboSpectateCam = "Cam 1";
+#endif
 #if DEV
     S_ShowWindow = true;  // dev builds: always start with the window open (agents cannot click the plugin menu)
 #endif
@@ -58,6 +61,9 @@ int TabFlags(const string &in name) { return g_selectTab == name ? UI::TabItemFl
 // overlay is hidden (that is when you are actually driving). Its buttons only take clicks with the overlay up.
 void Render() {
     DrawScrubberWindow();
+#if MP4 || TURBO
+    DrawDrivingHud();
+#endif
 }
 
 void RenderInterface() {

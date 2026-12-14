@@ -124,8 +124,7 @@ void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
 void DrawSpectateMenu() {
     UI::Text("\\$888Spectate");
     bool any = false;
-    DrawSpectateMenuRows(g_ghosts, any);
-    DrawSpectateMenuRows(g_engineGhosts, any);
+    DrawSpectateMenuRows(Ghosts_ViewerRows(), any);
     if (!any) UI::Text("\\$888no ghosts loaded");
     if (g_specActive) {
         UI::Separator();
@@ -176,6 +175,7 @@ void DrawScrubberWindow() {
     AddSimpleTooltip("Forward " + step + " ms");
     UI::SameLine();
     if (UI::Button("Speed: " + SpeedLabel(pg.speed))) UI::OpenPopup("g2-speed");
+    AddSimpleTooltip("Choose how fast the ghost plays.");
     if (UI::BeginPopup("g2-speed")) {
         const array<float> speeds = {0.01f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
         for (uint i = 0; i < speeds.Length; i++) {
@@ -203,6 +203,7 @@ void DrawScrubberWindow() {
             UI::SameLine();
         }
         if (UI::Button("Follow")) UI::OpenPopup("g2-spec-menu");
+        AddSimpleTooltip("Pick a ghost to watch. The timeline switches to that ghost.");
         if (UI::BeginPopup("g2-spec-menu")) {
             DrawSpectateMenu();
             UI::EndPopup();
@@ -212,13 +213,15 @@ void DrawScrubberWindow() {
         string cameraLabel = Spectate_TurboCamLabel();
         if (cameraLabel == TurboGhostChaseClose) cameraLabel = "Close chase";
         if (UI::Button("Cam: " + cameraLabel)) UI::OpenPopup("g2-camera");
+        AddSimpleTooltip("Change the view while following a ghost. On Turbo maps with a forced camera at the start, use Freeze start for ghost review first.");
         if (UI::BeginPopup("g2-camera")) {
             auto kinds = CamTarget_TurboCameraChoices();
             for (uint i = 0; i < kinds.Length; i++) {
                 string kind = kinds[i];
-                string label = kind.Length == 0 ? "Game" : kind;
+                string label = kind.Length == 0 ? "Automatic (game camera)" : kind;
                 if (UI::MenuItem(label, "", S_TurboSpectateCam == kind)) {
                     S_TurboSpectateCam = kind;
+                    if (!g_specActive && CamTarget_GhostHasVis(pg)) Spectate_Start(pg.instId);
                     CamTarget_SetTurboCamKind(kind);
                 }
             }
@@ -226,6 +229,7 @@ void DrawScrubberWindow() {
         }
 #else
         if (UI::Button("Cam: " + Spectate_CameraLabel(S_SpectateCameraType))) UI::OpenPopup("g2-camera");
+        AddSimpleTooltip("Choose a camera for the ghost you are following.");
         if (UI::BeginPopup("g2-camera")) {
             for (uint i = 0; i < SpecCamTypes.Length; i++) {
                 uint type = SpecCamTypes[i];
@@ -245,8 +249,9 @@ void DrawScrubberWindow() {
 #endif
     }
     UI::SameLine();
-    if (UI::Button((locked ? Icons::Lock : Icons::Unlock) + "##lock")) Lock_Set(!locked);
-    AddSimpleTooltip(locked ? "Control ghosts individually" : "Scrub all started ghosts together");
+    if (UI::Button((locked ? "Linked" : "Solo") + "##lock")) Lock_Set(!locked);
+    AddSimpleTooltip(locked ? "All started ghosts scrub, pause and change speed together. Click to control one at a time."
+        : "Controls affect only this ghost. Click to link the playback of all started ghosts.");
     if (t < 0 && CurrentRules() !is null) {
         UI::SameLine();
         if (UI::Button("Restart run##g2-respawn")) Ghosts_RestartForAdds();
@@ -255,6 +260,7 @@ void DrawScrubberWindow() {
 #if MP4 || TURBO
     UI::SameLine();
     if (UI::Button(g_scrubShowDetails ? "Hide details" : "Details")) g_scrubShowDetails = !g_scrubShowDetails;
+    AddSimpleTooltip("Show segment looping, checkpoint comparisons, input jumps and the recorded input timeline.");
 #endif
 
     UI::BeginDisabled(!avail || t < 0);
@@ -282,7 +288,10 @@ void DrawScrubberWindow() {
 #if MP4 || TURBO
     if (g_scrubShowDetails) {
         Analysis_DrawControls(pg, displayTime);
-        DrawGhostInputs(pg);
+        if (t >= 0 && S_ShowRecordedInputTrace) {
+            auto run = FindRecordedInputRun(pg);
+            if (run !is null) DrawRecordedInputTrace(pg, run, displayTime);
+        }
     }
 #endif
     // remember the drawn rect for the hover test while hidden, and keep the strip up while the mouse is on it
