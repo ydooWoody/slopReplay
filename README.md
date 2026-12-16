@@ -1,11 +1,11 @@
-# slopReplay++ 1.5.2
+# slopReplay++ 1.6.0
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
 ## Install
 
 1. Install Openplanet for your game.
-2. Close the game and copy the release `.op` into your Openplanet plugins folder as `tm-ghosts2-0.7.2.op`. That filename lets Openplanet find the plugin's settings and replay cache on upgrades.
+2. Close the game and copy the release `.op` into your Openplanet plugins folder as `slopReplay.op`.
 
    | Game | Plugins folder |
    | --- | --- |
@@ -13,6 +13,8 @@ Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4
    | Trackmania Turbo | `%USERPROFILE%\OpenplanetTurbo\Plugins` |
 
 3. Start the game, press **F3**, and open **Plugins → slopReplay++**.
+
+If upgrading from an older slopReplay++ build installed as `tm-ghosts2-0.7.2.op`, move that old package out of the Plugins folder first. To keep existing bookmarks, captured gear data and replay caches, rename its `PluginStorage/tm-ghosts2-0.7.2` directory to `slopReplay` before starting the new build. The new identity starts with default settings. Script consumers can import the `SlopReplay` namespace from the `slopReplay` dependency.
 
 ## Enable recorded inputs and Turbo replay loading
 
@@ -28,7 +30,8 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 ## Review a run
 
-- **Load → Leaderboard** shows up to 50 numbered records at a time. TM2 opens with the top 10 for the selected zone and vehicle. Turbo shows the fastest available friends' records. **Load my PB** loads your personal best. The plugin downloads a replay when you choose it. If a ghost is queued, restart the run to bring it onto the track.
+- Use **Watch** on a ghost to follow it and open the scrubber. This works for leaderboard ghosts, saved replays, ManiaExchange, your PB and medal ghosts. If a ghost needs a fresh spawn mid-run, the scrubber offers **Restart run**.
+- **Load → Leaderboard** shows up to 50 numbered records for the selected TM2 board. Turbo shows the fastest available friends' records. Choosing **Watch** downloads that replay.
 - **Load → Saved replays** shows local `.Replay.Gbx` files for the current map, including Replays Enhanced subfolders. Select a replay to follow it. Use **Refresh** to rescan, **Browse files** to pick a file by path, or **Settings → slopReplay++ → Loading → Replays folder** to change the indexed folder.
 - **Load → ManiaExchange** uses the TM2 ManiaExchange catalog for the exact map version you have open. Click **Fetch this map's replays** to check up to 10 results. The list is cached for 24 hours. **Load** downloads one replay and keeps a local copy for later. Turbo needs the helper to open the downloaded files.
 - **Load → Medal ghosts** has Bronze, Silver, Gold, and Author or RTM. In Turbo's solo campaign, **STM** fetches the original Super Trackmaster replay for 199 maps. On #009 it loads Mebe12's 26.316 recreation. That ghost has no recorded inputs.
@@ -46,7 +49,9 @@ The helper runs in the background. Run it again after restarting Windows. When y
 
 The HUD can show your inputs while driving and the ghost's inputs while reviewing. **Recorded inputs** indicates that the HUD is reading events from a replay file. Live driving uses VehicleState. Under **Settings → slopReplay++ → Driving HUD**, you can toggle the input pad, percentages, speed, gear, RPM number and bar, input source, and steering spike rate independently. The same panel has position, size, and color settings. If Dashboard is also enabled, you can disable it in Openplanet to show one input HUD.
 
-The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when they are available. The updated ReplayInputs helper estimates ghost gears from recorded RPM, forward speed, and driven-wheel rotation. It evaluates the sequence before playback and uses evidence around short gaps to keep the readout steady. It can also fill an airborne gap up to 1.4 seconds when both sides indicate the same gear with sufficient confidence. Amber marks low confidence and mint marks high confidence. White indicates a gear supplied by the game. The estimator covers stock Stadium and Canyon and the Bay and Canyon cars in Nadeo Envimix. **G–** indicates that there is no usable gear reading.
+The brake indicator shows the reversing pedal when the input display uses live or ghost vehicle samples. The replay viewer displays recorded input events directly when available. ReplayInputs estimates ghost gears from recorded RPM, speed and wheel rotation. Amber marks low confidence, mint marks high confidence, and white marks a gear supplied by the game or a gear capture. **G–** indicates that the available data could not support an estimate.
+
+**Driving HUD → Show wheel slip** adds a fixed row for the four wheels. It reads live slip while driving. **Slip est.** during replay playback measures the difference between the wheel's rolling speed and the car's forward speed when a calibrated wheel size and grounded samples are available.
 
 **Show steering spikes** adds the recorded analog spike rate to the HUD and replay **Details**. Digital steering and ghosts without recorded analog data have no recorded rate. In TM2, enable **Estimate spikes from ghost samples** under **Driving HUD** to try a sampled rate when recorded inputs are unavailable. The sampled rate appears with a tilde after a second of uninterrupted playback.
 
@@ -58,7 +63,7 @@ For stock Canyon replays, the helper can also estimate some gears during straigh
 
 ### Record gears for a saved replay
 
-Start the bundled ReplayInputs helper. On a solo map, open **Debug → Contribute gear data** and choose **Arm one run**. Restart, finish the run, and save it as a `.Replay.Gbx` within five minutes. In Turbo, use your replay-saving plugin to produce that file. The helper watches the folder used by **Saved replays**, including subfolders, while a capture is armed or awaiting its save.
+Start the bundled ReplayInputs helper. On a solo map, turn on **Debug → Record gears for my next replay**. Drive your next run and save it as usual within five minutes of finishing. In Turbo, use your replay-saving plugin. The switch turns itself off at the finish. A notification confirms when there's a ZIP ready to share, even with Debug closed.
 
 To contribute a calibration run, choose **Open capture folder** and share `slopReplay-gear-capture.zip`. It contains the latest exported replay and its gear data. Use the ReplayInputs version included with this release. Each successful export replaces the previous share ZIP, while the original saved replays and gear sidecars remain in your replay folder.
 

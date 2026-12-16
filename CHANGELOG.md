@@ -2,6 +2,21 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.6.0
+
+- Use **Watch** to load and follow a ghost directly from the leaderboard, a saved replay, ManiaExchange, PB or medal ghosts. Watching opens the scrubber.
+- Add an optional four-wheel slip row to the driving HUD, with estimated slip during playback when the replay has suitable wheel samples.
+- Recognize the Envimix Valley item and fill more gaps in replay gear estimates with low-confidence values when the nearby data supports them.
+
+## 1.5.7
+
+- Recognize the Canyon vehicle used by Turbo Reloaded Challenge when estimating gears from downloaded ghosts.
+- Use the slopReplay package identity and scripting namespace. See the upgrade instructions for existing installs.
+
+## 1.5.6
+
+- Use one opt-in gear capture switch for the next run. The switch clears at the finish, and the HUD notification confirms when the share ZIP is ready, even with Debug closed.
+
 ## 1.5.5
 
 - Move opt-in gear capture into Debug. Open capture folder reveals one shareable ZIP with the latest captured replay and its recorded gears.

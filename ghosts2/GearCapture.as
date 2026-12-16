@@ -58,6 +58,7 @@ void GearCapture_Stop(const string &in reason, int finishTime = 0) {
         else {
             gearCaptureSavedUntil = Time::Now + 300000;
             gearCaptureCheckAt = 0;
+            UI::ShowNotification(PluginName, "Save this replay as usual to create the gear capture ZIP.", 4500);
         }
     } else {
         GearCapture_Write(0, true);
@@ -108,6 +109,7 @@ void GearCapture_ResetAttempt() {
 }
 
 void GearCapture_Update() {
+    GearCapture_CheckSave();
     if (!gearCaptureArmed) return;
     auto rules = CurrentRules();
     if (rules !is gearCaptureRules || !GearCapture_IsSolo(rules) || CurrentMapUid() != gearCaptureMap
@@ -130,7 +132,7 @@ void GearCapture_Update() {
             // Wait briefly for the final result before asking the helper to pair it.
             if (official > 0 && official >= gearCaptureLastMs
                 && official <= gearCaptureFinishObservedMs + 50 && gearCaptureFinishObservedMs - official <= 250) {
-                GearCapture_Stop("Captured. Save this replay within five minutes to keep its gear data.", official);
+                GearCapture_Stop("Save your replay as usual within five minutes.", official);
             } else if (Time::Now - gearCaptureFinishAt > 1500) {
                 GearCapture_Stop("The final race time was unavailable. Gear capture discarded.");
             }
@@ -163,29 +165,36 @@ void GearCapture_Update() {
     if (gearCaptureChanges.Length >= 8192) GearCapture_Stop("Gear capture limit reached.");
 }
 
-void GearCapture_Draw() {
-    if (!UI::CollapsingHeader("Contribute gear data")) return;
-    UI::TextWrapped("Help improve ghost gear estimates for this car. Start ReplayInputs, arm one capture, then restart, finish, and save the replay within five minutes.");
-    if (gearCaptureSavedUntil != 0 && Time::Now >= gearCaptureCheckAt) {
-        gearCaptureCheckAt = Time::Now + 1000;
-        string resultPath = IO::FromStorageFolder("gear-capture-result.json");
-        try {
-            if (IO::FileExists(resultPath)) {
-                auto result = Json::FromFile(resultPath);
-                if (string(result["id"]) == gearCaptureId) {
-                    gearCaptureStatus = "Gear data saved alongside " + string(result["fileName"]) + ".";
-                    gearCaptureSavedUntil = 0;
-                }
+void GearCapture_CheckSave() {
+    if (gearCaptureSavedUntil == 0 || Time::Now < gearCaptureCheckAt) return;
+    gearCaptureCheckAt = Time::Now + 1000;
+    string path = IO::FromStorageFolder("gear-capture-result.json");
+    try {
+        if (IO::FileExists(path)) {
+            auto result = Json::FromFile(path);
+            if (string(result["id"]) == gearCaptureId) {
+                bool shareReady = result.HasKey("shareReady") && bool(result["shareReady"]);
+                gearCaptureStatus = shareReady
+                    ? "ZIP ready. Open the capture folder and DM that one file."
+                    : "Gears saved beside the replay. Use the latest ReplayInputs to create the share ZIP.";
+                gearCaptureSavedUntil = 0;
+                UI::ShowNotification(PluginName, gearCaptureStatus, 6500);
+                return;
             }
-        } catch {}
-        if (gearCaptureSavedUntil != 0 && Time::Now >= gearCaptureSavedUntil) {
-            gearCaptureStatus = "No matching replay save was detected.";
-            gearCaptureSavedUntil = 0;
         }
+    } catch {}
+    if (Time::Now >= gearCaptureSavedUntil) {
+        gearCaptureStatus = "No matching replay save was detected.";
+        gearCaptureSavedUntil = 0;
     }
+}
+
+void GearCapture_Draw() {
+    UI::SeparatorText("Contribute gear data");
+    const string toggle = "Record gears for my next replay";
     if (gearCaptureArmed) {
-        UI::Text(gearCaptureStart == 0 ? "Armed for the next start." : "Recording gear changes.");
-        if (UI::Button("Cancel gear capture")) GearCapture_Stop("Gear capture cancelled.");
+        if (!UI::Checkbox(toggle, true)) GearCapture_Stop("Gear capture cancelled.");
+        else UI::TextWrapped(gearCaptureStart == 0 ? "Drive and finish your next run, then save the replay as usual." : "Recording gears. Finish and save the replay as usual.");
     } else {
         auto rules = CurrentRules();
         auto car = GearCapture_Car();
@@ -195,9 +204,10 @@ void GearCapture_Draw() {
         else if (!GearCapture_IsSolo(rules)) disabledReason = "Gear capture needs a supported solo race.";
         else if (login.Length == 0) disabledReason = "The game has not exposed a driver login for replay matching.";
         else if (!ValidRecordedMapUid(CurrentMapUid())) disabledReason = "Start a map before arming gear capture.";
-        bool ready = disabledReason.Length == 0;
+        bool waitingForSave = gearCaptureSavedUntil != 0;
+        bool ready = !waitingForSave && disabledReason.Length == 0;
         UI::BeginDisabled(!ready);
-        if (UI::Button("Arm one run")) {
+        if (UI::Checkbox(toggle, false)) {
             @gearCaptureRules = rules;
             gearCaptureMap = CurrentMapUid();
             gearCaptureLogin = login;
@@ -215,14 +225,14 @@ void GearCapture_Draw() {
             if (!GearCapture_Write()) GearCapture_Stop("Could not open gear capture storage.");
         }
         UI::EndDisabled();
-        if (!ready) UI::TextWrapped(disabledReason);
+        if (!waitingForSave && !ready) AddSimpleTooltip(disabledReason);
     }
     if (gearCaptureStatus.Length > 0) UI::TextWrapped(gearCaptureStatus);
     if (UI::Button("Open capture folder")) {
         string folder = IO::FromStorageFolder("gear-contribution");
         if (IO::FileExists(folder + "/slopReplay-gear-capture.zip")) OpenExplorerPath(folder);
-        else UI::ShowNotification(PluginName, "Finish and save an armed run with the latest ReplayInputs to create the ZIP.", 4500);
+        else UI::ShowNotification(PluginName, "Save an armed run with ReplayInputs running to create the ZIP.", 4500);
     }
-    AddSimpleTooltip("Copy the ZIP to share the last exported replay and its recorded gears together.");
+    AddSimpleTooltip("Copy the last exported ZIP to share the replay and its gears together.");
 }
 #endif

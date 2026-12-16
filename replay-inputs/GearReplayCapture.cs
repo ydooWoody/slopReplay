@@ -169,15 +169,15 @@ sealed class GearReplayCapture(string storage, JsonSerializerOptions options, Fu
             File.Move(temporary, output, overwrite: true);
             var ghost = replay.Ghosts!.Single(g => Matches(g, request.Login, request.TimeMs));
             Remember(storage, ghost, sidecar, fingerprint, options);
-            ExportLatest(input, file.Name, sidecar);
+            bool shareReady = ExportLatest(input, file.Name, sidecar);
             Console.WriteLine($"Captured gears attached to {file.Name}.");
-            ReportMatch(request.Id, file.Name);
+            ReportMatch(request.Id, file.Name, shareReady);
             return true;
         }
         finally { File.Delete(temporary); }
     }
 
-    private void ExportLatest(Stream replay, string fileName, CapturedReplayGear sidecar)
+    private bool ExportLatest(Stream replay, string fileName, CapturedReplayGear sidecar)
     {
         string directory = Path.Combine(storage, "gear-contribution");
         string output = Path.Combine(directory, "slopReplay-gear-capture.zip");
@@ -195,10 +195,12 @@ sealed class GearReplayCapture(string storage, JsonSerializerOptions options, Fu
                     JsonSerializer.Serialize(entry, sidecar, options);
             }
             File.Move(temporary, output, overwrite: true);
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Unable to export a shareable gear capture: {error.Message}");
+            return false;
         }
         finally
         {
@@ -210,12 +212,12 @@ sealed class GearReplayCapture(string storage, JsonSerializerOptions options, Fu
         }
     }
 
-    private void ReportMatch(string id, string fileName)
+    private void ReportMatch(string id, string fileName, bool shareReady)
     {
         string result = Path.Combine(storage, "gear-capture-result.json");
         try
         {
-            File.WriteAllText(result + ".tmp", JsonSerializer.Serialize(new { id, fileName }, options));
+            File.WriteAllText(result + ".tmp", JsonSerializer.Serialize(new { id, fileName, shareReady }, options));
             File.Move(result + ".tmp", result, overwrite: true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

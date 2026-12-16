@@ -419,22 +419,22 @@ LbEntry@ Lb_FindByRank(uint rank) {
 }
 
 // Download the entry's ghost and add it to the race.
-bool Lb_Load(uint rank) {
+bool Lb_Load(uint rank, bool watch = false) {
     if (g_busy || g_lbBusy || g_lbMapUid != CurrentMapUid()) return false;
     auto e = Lb_FindByRank(rank);
     if (e is null || e.url.Length == 0) return false;
     LoadBegin();
-    startnew(CoroutineFuncUserdataString(Lb_LoadCoro), "" + rank);
+    startnew(CoroutineFuncUserdataString(Lb_LoadCoro), (watch ? "1" : "0") + rank);
     return true;
 }
 
 void Lb_LoadCoro(const string &in rankStr) {
-    try { LbLoadInner(Text::ParseUInt(rankStr)); }
+    try { LbLoadInner(Text::ParseUInt(rankStr.SubStr(1)), rankStr.StartsWith("1")); }
     catch { SetStatus("Could not open the leaderboard ghost.", true, true); }
     LoadEnd();
 }
 
-void LbLoadInner(uint rank) {
+void LbLoadInner(uint rank, bool watch) {
 #if TURBO
     auto e = Lb_FindByRank(rank);
     if (e is null) { SetStatus("Leaderboard entry #" + rank + " is not in the fetched list.", true, true); return; }
@@ -453,6 +453,7 @@ void LbLoadInner(uint rank) {
     if (added !is null) {
         SetStatus("Added leaderboard ghost " + label + " (" + FormatTime(e.score) + ").", true);
         FetchLeaderboardRecordedInputs(added, e.url, e.login);
+        if (watch) Spectate_Queue(added);
     }
     else SetStatus("Could not add the ghost " + label + AddRejectedWhy(), true, true);
 #else
@@ -482,6 +483,7 @@ void LbLoadInner(uint rank) {
     }
     rules.DataFileMgr.TaskResult_Release(task.Id);
     FetchLeaderboardRecordedInputs(added, e.url, e.login);
+    if (watch) Spectate_Queue(added);
 #endif
 }
 

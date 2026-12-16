@@ -105,10 +105,9 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         UI::TextDisabled("(none - use the Load tab)");
         return;
     }
-    if (!UI::BeginTable("g2-plugin-ghosts", 6, UI::TableFlags::SizingStretchProp | UI::TableFlags::RowBg)) return;
+    if (!UI::BeginTable("g2-plugin-ghosts", 5, UI::TableFlags::SizingStretchProp | UI::TableFlags::RowBg)) return;
     UI::TableSetupColumn("Nickname");
     UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 84);
-    UI::TableSetupColumn("Inst", UI::TableColumnFlags::WidthFixed, 70);
     UI::TableSetupColumn("Status", UI::TableColumnFlags::WidthFixed, 80);
     UI::TableSetupColumn("Source");
     UI::TableSetupColumn("Actions", UI::TableColumnFlags::WidthFixed, 190);
@@ -121,7 +120,6 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         UI::TableNextRow();
         UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text(pg.DisplayName());
         UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text(FormatTime(pg.raceTime));
-        UI::TableNextColumn(); UI::AlignTextToFramePadding(); UI::Text("" + pg.instId);
         UI::TableNextColumn(); UI::AlignTextToFramePadding();
         if (pg.gaveUp) { UI::Text("\\$f44gave up"); AddSimpleTooltip("slopReplay++ stopped trying to put this ghost back in the race."); }
         else if (!pg.inRace) { UI::Text("\\$fc4missing"); AddSimpleTooltip("The race no longer holds this instance; slopReplay++ will re-add it if it can."); }
@@ -136,10 +134,10 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
         UI::BeginDisabled(!queued && !canQueue && specWhy.Length > 0);
-        if (UI::Button((isSpec ? Icons::Eye : queued ? "\\$fc4" + Icons::Eye : Icons::EyeSlash) + "##spec")) {
+        if (UI::Button((isSpec ? "Stop" : queued ? "Cancel" : "Watch") + "##spec")) {
             if (isSpec) Spectate_Stop();
             else if (queued) @g_specQueued = null;
-            else Spectate_Start(pg.instId);
+            else Spectate_Queue(pg);
         }
         UI::EndDisabled();
         AddSimpleTooltip(isSpec ? "Stop spectating" : queued ? "Cancel queued follow"
@@ -264,10 +262,10 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         string specWhy = CamTarget_WhyNotReady();
         UI::BeginDisabled(pg.instId == 0 || (!queued && !canQueue
             && (specWhy.Length > 0 || (!isSpec && !CamTarget_GhostHasVis(pg)))));
-        if (UI::Button((isSpec ? "\\$8f8" + Icons::Eye : queued ? "\\$fc4" + Icons::Eye : Icons::EyeSlash) + "##spec")) {
+        if (UI::Button((isSpec ? "Stop" : queued ? "Cancel" : "Watch") + "##spec")) {
             if (isSpec) Spectate_Stop();
             else if (queued) @g_specQueued = null;
-            else Spectate_Start(pg.instId);
+            else Spectate_Queue(pg);
         }
         UI::EndDisabled();
         AddSimpleTooltip(isSpec ? "Stop spectating" : queued ? "Cancel queued follow"

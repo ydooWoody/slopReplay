@@ -155,12 +155,12 @@ void UpdateCheckInner() {
             if (string(asset["state"]) != "uploaded") continue;
             string name = asset["name"];
             string filename = name.ToLower();
-            if (filename != "tm-ghosts2-0.7.2.op"
+            if (filename != "slopreplay.op" && filename != "tm-ghosts2-0.7.2.op"
                 && !((filename.StartsWith("slopreplay++-") || filename.StartsWith("slopreplay-")) && filename.EndsWith(".op"))) continue;
             string url = asset["browser_download_url"];
             if (!url.StartsWith(UpdateRepoUrl + "/releases/download/")) continue;
             package = url;
-            if (filename == "tm-ghosts2-0.7.2.op") break;
+            if (filename == "slopreplay.op") break;
         }
         if (package.Length == 0) continue;
         tag = candidate;
@@ -203,7 +203,7 @@ void DrawUpdateBanner() {
 
 void DrawUpdateLinks() {
     if (UI::Button("Download .op")) OpenBrowserURL(S_UpdateDownloadUrl);
-    AddSimpleTooltip("Close the game before replacing tm-ghosts2-0.7.2.op in its Openplanet Plugins folder.");
+    AddSimpleTooltip("Close the game before replacing slopReplay.op in its Openplanet Plugins folder.");
     UI::SameLine();
     if (UI::Button("Release notes")) OpenBrowserURL(S_UpdateLatestUrl);
 }

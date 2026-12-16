@@ -198,18 +198,18 @@ void Browse_Goto(const string &in dir) {
 
 // --- loading ---------------------------------------------------------------
 
-void Load_ReplayFile(const string &in path, bool reviewSaved = false) {
+void Load_ReplayFile(const string &in path, bool reviewSaved = false, bool watch = false) {
     if (g_busy) return;
     LoadBegin();
-    startnew(CoroutineFuncUserdataString(Load_ReplayFileCoro), (reviewSaved ? "1" : "0") + path);
+    startnew(CoroutineFuncUserdataString(Load_ReplayFileCoro), (reviewSaved ? "1" : "0") + (watch ? "1" : "0") + path);
 }
 
 void Load_ReplayFileCoro(const string &in request) {
-    LoadReplayInner(request.SubStr(1), request.StartsWith("1"));
+    LoadReplayInner(request.SubStr(2), request.StartsWith("1"), 0, "", request.SubStr(1, 1) == "1");
     LoadEnd();
 }
 
-void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "") {
+void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "", bool watch = false) {
     if (!LoadStillWanted()) return;
     if (reviewSaved) {
         auto header = SavedReplays_ReadHeader(path);
@@ -280,8 +280,8 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     if (tracked !is null) {
         if (reviewSaved) {
             BindSavedReplayInputs(tracked, savedToken, replayUid);
-            Spectate_Queue(tracked);
         }
+        if (reviewSaved || watch) Spectate_Queue(tracked);
         SetStatus("Added " + BaseName(path) + ".", true);
     } else SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
 #else
@@ -327,7 +327,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             if (first is null) @first = tracked;
             added++;
         }
-        if (reviewSaved) Spectate_Queue(first);
+        if (reviewSaved || watch) Spectate_Queue(first);
         SetStatus("Loaded " + added + "/" + task.Ghosts.Length + " ghost(s) from " + BaseName(path), true);
     } else {
         SetStatus("Replay_Load failed: " + string(task.ErrorDescription), true, true);
@@ -336,26 +336,26 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
 #endif
 }
 
-void Load_PersonalBest() {
+void Load_PersonalBest(bool watch = false) {
     if (g_busy) return;
-    startnew(CoroutineFunc(Load_PersonalBestCoro));
+    LoadBegin();
+    startnew(CoroutineFuncUserdataString(Load_PersonalBestCoro), watch ? "1" : "0");
 }
 
-void Load_PersonalBestCoro() {
-    LoadBegin();
-    LoadPbInner();
+void Load_PersonalBestCoro(const string &in watch) {
+    LoadPbInner(watch == "1");
     LoadEnd();
 }
 
-void Load_Medal(uint level) {
+void Load_Medal(uint level, bool watch = false) {
     if (g_busy || level < 1 || level > 4) return;
-    startnew(CoroutineFuncUserdataString(Load_MedalCoro), "" + level);
+    LoadBegin();
+    startnew(CoroutineFuncUserdataString(Load_MedalCoro), (watch ? "1" : "0") + level);
 }
 
 void Load_MedalCoro(const string &in levelStr) {
-    uint level = Text::ParseUInt(levelStr);
-    LoadBegin();
-    LoadMedalInner(level);
+    uint level = Text::ParseUInt(levelStr.SubStr(1));
+    LoadMedalInner(level, levelStr.StartsWith("1"));
     LoadEnd();
 }
 
@@ -449,7 +449,13 @@ CGameGhostScript@ Turbo_FindOwnGhost() {
 }
 #endif
 
-void LoadMedalInner(uint level) {
+PluginGhost@ Load_AddGhost(CGameGhostScript@ ghost, const string &in source, bool watch) {
+    auto added = Ghosts_Add(ghost, source);
+    if (watch) Spectate_Queue(added);
+    return added;
+}
+
+void LoadMedalInner(uint level, bool watch = false) {
 #if TURBO
     // Turbo's ScoreMgr has no Map_GetMultiAsyncLevelRecordGhost, and DataMgr.GhostRetrieve(":Medal:<name>")
     // hard-crashes the game (research/turbo/2026-09-08-Turbo-Setup.md). Neither is needed: in a campaign
@@ -458,7 +464,7 @@ void LoadMedalInner(uint level) {
     // exception; Turbo never ships an author ghost with the map.
     auto g = Turbo_FindMedalGhost(level);
     if (g !is null) {
-        if (Ghosts_Add(g, "Medal " + level) !is null) SetStatus("Added the " + MedalName(level) + " ghost.", true);
+        if (Load_AddGhost(g, "Medal " + level, watch) !is null) SetStatus("Added the " + MedalName(level) + " ghost.", true);
         else SetStatus("Could not add the " + MedalName(level) + " ghost" + AddRejectedWhy(), true, true);
         return;
     }
@@ -467,7 +473,7 @@ void LoadMedalInner(uint level) {
     // costs a records fetch. Same route for any other medal the map did not preload.
     auto viaRecords = Turbo_RetrieveMedalFromRecords(level);
     if (viaRecords !is null) {
-        if (Ghosts_Add(viaRecords, "Medal " + level) !is null) SetStatus("Added the " + MedalName(level) + " ghost.", true);
+        if (Load_AddGhost(viaRecords, "Medal " + level, watch) !is null) SetStatus("Added the " + MedalName(level) + " ghost.", true);
         else SetStatus("Could not add the " + MedalName(level) + " ghost" + AddRejectedWhy(), true, true);
         return;
     }
@@ -493,7 +499,7 @@ void LoadMedalInner(uint level) {
     while (task.IsProcessing && LoadStillWanted()) yield();
     if (!LoadStillWanted()) { SetStatus("Load abandoned: you left the map before the ghost arrived."); return; }
     if (task.HasSucceeded && task.Ghost !is null) {
-        if (Ghosts_Add(task.Ghost, "Medal " + level) !is null) SetStatus("Added medal ghost (level " + level + ").", true);
+        if (Load_AddGhost(task.Ghost, "Medal " + level, watch) !is null) SetStatus("Added medal ghost (level " + level + ").", true);
         else SetStatus("RaceGhost_Add rejected the medal ghost" + AddRejectedWhy(), true, true);
     } else if (task.HasSucceeded) {
         SetStatus("No medal ghost for level " + level + ".", true);
@@ -504,14 +510,14 @@ void LoadMedalInner(uint level) {
 #endif
 }
 
-void LoadPbInner() {
+void LoadPbInner(bool watch = false) {
 #if TURBO
     // The engine loads the player's own record for the map alongside the medal ghosts, so try that first:
     // it is instant and it is the record the game itself shows. Only fall back to the web task (which is
     // what Campaign_GetMapRecordGhost is) when there is no local copy.
     auto local = Turbo_FindOwnGhost();
     if (local !is null) {
-        if (Ghosts_Add(local, "PB") !is null) SetStatus("Added your personal best ghost.", true);
+        if (Load_AddGhost(local, "PB", watch) !is null) SetStatus("Added your personal best ghost.", true);
         else SetStatus("Could not add your personal best ghost" + AddRejectedWhy(), true, true);
         return;
     }
@@ -537,7 +543,7 @@ void LoadPbInner() {
     while (g.DataState == CGameGhostScript::EDataState::InProgress && Time::Now < deadline && LoadStillWanted()) yield();
     if (!LoadStillWanted()) { SetStatus("Load abandoned: you left the map before the ghost arrived."); return; }
     if (g.DataState != CGameGhostScript::EDataState::Ready) { SetStatus("PB ghost came back " + tostring(g.DataState) + ".", true, true); return; }
-    if (Ghosts_Add(g, "PB") !is null) SetStatus("Added personal best ghost.", true);
+    if (Load_AddGhost(g, "PB", watch) !is null) SetStatus("Added personal best ghost.", true);
     else SetStatus("Could not add the personal best ghost" + AddRejectedWhy(), true, true);
 #else
     auto rules = CurrentRules();
@@ -573,7 +579,7 @@ void LoadPbInner() {
     if (task.HasSucceeded) {
         if (task.Ghost is null) {
             SetStatus("No personal best ghost for this map.", true);
-        } else if (Ghosts_Add(task.Ghost, context.Length > 0 ? "PB (" + context + ")" : "PB") !is null) {
+        } else if (Load_AddGhost(task.Ghost, context.Length > 0 ? "PB (" + context + ")" : "PB", watch) !is null) {
             SetStatus("Added personal best ghost.", true);
         } else {
             SetStatus("RaceGhost_Add rejected the personal best ghost" + AddRejectedWhy(), true, true);

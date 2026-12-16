@@ -1,6 +1,6 @@
 // Implementations of the exports declared in Exports.as.
 
-namespace Ghosts2 {
+namespace SlopReplay {
     Json::Value@ ListGhosts() {
         auto arr = Json::Array();
         auto rules = CurrentRules();

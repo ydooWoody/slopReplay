@@ -252,7 +252,7 @@ void DrawManiaExchangeTab() {
         UI::Text(FormatTime(row.time));
         UI::TableNextColumn();
         UI::BeginDisabled(g_busy || g_mxFetching);
-        if (UI::Button("Load##mx" + row.id)) {
+        if (UI::Button("Watch##mx" + row.id)) {
             LoadBegin();
             startnew(CoroutineFuncUserdataString(Mx_Load), uid + "/" + row.id);
         }

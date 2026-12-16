@@ -134,6 +134,8 @@ bool S_DrivingHudGear = true;
 bool S_DrivingHudRpm = true;
 [Setting category="Driving HUD" name="Show RPM bar"]
 bool S_DrivingHudRpmBar = true;
+[Setting category="Driving HUD" name="Show wheel slip" description="Shows slip at each wheel. Replay values are estimated from wheel rotation and forward speed when available."]
+bool S_DrivingHudWheelSlip = false;
 [Setting category="Driving HUD" name="Show input source"]
 bool S_DrivingHudSource = true;
 [Setting category="Driving HUD" name="Show steering spikes" description="Show the recorded analog steering spike rate in the HUD and replay Details."]

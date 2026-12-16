@@ -232,7 +232,7 @@ bool Race_RunStarted() {
 
 // The first vtable slot is one shared function for every CMwNod subclass, so "vtable is inside the exe image
 // and its first entry is that function" is a cheap, strong test for whether an address is a nod at all. The
-// slot's image offset is per-build; Ghosts2::NodProbe measures it (on Turbo it agreed across App, the race,
+// slot's image offset is per-build; SlopReplay::NodProbe measures it (on Turbo it agreed across App, the race,
 // the rules, the map, DataMgr and three CGameCtnGhosts).
 #if TURBO
 const uint64 NodBaseSlot_RVA = 0x55ce50;

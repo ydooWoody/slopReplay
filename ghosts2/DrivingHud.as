@@ -3,6 +3,8 @@ class DrivingHudSample {
     float steer, throttle, brake;
     float speed = -1, rpm;
     uint gear;
+    vec4 wheelSlip = vec4(-1, -1, -1, -1);
+    bool estimatedSlip;
     float gearConfidence = -1.0f;
     uint effects;
     int spikes = -1;
@@ -29,6 +31,8 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
     hud.speed = vis.WorldVel.Length() * 3.6f;
     hud.rpm = VehicleState::GetRPM(vis);
     hud.gear = vis.CurGear;
+    if (S_DrivingHudWheelSlip)
+        hud.wheelSlip = vec4(vis.FLSlipCoef, vis.FRSlipCoef, vis.RLSlipCoef, vis.RRSlipCoef) * 100.0f;
     DrivingHud_ShowReversePedal(hud, vis.FrontSpeed);
     if (S_DrivingHudEffects) {
 #if TURBO
@@ -53,6 +57,7 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
 }
 
 void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
+    hud.estimatedSlip = true;
     int time = RecordedInputTime(ghost);
     auto run = time >= 0 && uint(time) <= ghost.raceTime ? FindRecordedInputRun(ghost) : null;
     if (run !is null) {
@@ -71,6 +76,13 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         if (vehicle !is null && time - int(vehicle["timeMs"]) <= 250) {
             hud.speed = float(vehicle["speed"]);
             hud.rpm = float(vehicle["rpm"]);
+            if (S_DrivingHudWheelSlip) {
+                if (vehicle.HasKey("wheelSlip")) {
+                    uint slip = uint(vehicle["wheelSlip"]);
+                    hud.wheelSlip = vec4(float(slip & 255), float((slip >> 8) & 255),
+                        float((slip >> 16) & 255), float(slip >> 24));
+                }
+            }
             if (S_DrivingHudGear && time - int(vehicle["timeMs"]) <= 150 && vehicle.HasKey("estimatedGear")) {
                 int estimate = int(vehicle["estimatedGear"]);
                 if (estimate > 0 && estimate <= 12) {
@@ -266,8 +278,21 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         for (uint i = 0; i < 26; i++) {
             vec4 fill = float(i + 1) / 26.0f > fraction ? vec4(0.23f, 0.29f, 0.37f, 0.80f)
                 : (i >= 22 ? HudBrake : (i >= 15 ? HudGas : vec4(1, 0.72f, 0.31f, 1)));
-            draw.AddRectFilled(vec4(pos.x + (12 + i * 10) * scale, pos.y + (headerHeight - 11) * scale,
+            float barY = headerHeight - (S_DrivingHudWheelSlip ? 34 : 11);
+            draw.AddRectFilled(vec4(pos.x + (12 + i * 10) * scale, pos.y + barY * scale,
                 8 * scale, 5 * scale), fill, 2 * scale);
+        }
+    }
+    if (S_DrivingHudWheelSlip) {
+        const array<string> labels = {"FL", "FR", "RL", "RR"};
+        float row = pos.y + (headerHeight - 21) * scale;
+        draw.AddText(vec2(pos.x + 12 * scale, row), HudMuted, hud.estimatedSlip ? "Slip est." : "Slip", null, 13 * scale);
+        for (uint i = 0; i < 4; i++) {
+            float value = hud.wheelSlip[i];
+            bool available = value >= 0.0f && value <= 254.0f;
+            string reading = available ? Text::Format("%.0f%%", value) : "--";
+            vec4 color = available ? Math::Lerp(HudMuted, HudBrake, Math::Clamp(value / 60.0f, 0.0f, 1.0f)) : HudMuted;
+            draw.AddText(vec2(pos.x + (69 + i * 55) * scale, row), color, labels[i] + " " + reading, null, 13 * scale);
         }
     }
     if (S_DrivingHudInputs && hud.hasInputs)
@@ -308,7 +333,7 @@ void DrawDrivingHud() {
     bool sourceRow = S_DrivingHudSource || (S_DrivingHudSpikes && target !is null);
     float headerHeight = (sourceRow ? 26.0f : 7.0f)
         + (S_DrivingHudSpeed || S_DrivingHudGear || S_DrivingHudRpm ? 32.0f : 0.0f)
-        + (S_DrivingHudRpmBar ? 14.0f : 0.0f);
+        + (S_DrivingHudRpmBar ? 14.0f : 0.0f) + (S_DrivingHudWheelSlip ? 23.0f : 0.0f);
     if (headerHeight == 7.0f) headerHeight = 0.0f;
     float fullHeight = headerHeight + (S_DrivingHudInputs ? HudPadHeight + (headerHeight > 0 ? HudPadGap : 0.0f) : 0.0f);
     float effectHeight = DrivingEffects_Update(hud.effects, race, target);

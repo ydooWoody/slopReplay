@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$output = Join-Path $PSScriptRoot 'bin/1.5.5'
+$output = Join-Path $PSScriptRoot 'bin/1.6.0'
 $decoder = Join-Path $output 'ReplayInputs.exe'
 if (!(Test-Path -LiteralPath $decoder)) {
     dotnet build (Join-Path $PSScriptRoot 'ReplayInputs.csproj') -c Release -o $output
@@ -18,7 +18,16 @@ $openplanetFolders = switch ($Game) {
 }
 
 foreach ($folder in $openplanetFolders) {
-    $storage = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE "$folder/PluginStorage/tm-ghosts2-0.7.2"))
+    $openplanetRoot = Join-Path $env:USERPROFILE $folder
+    $legacyStorage = Join-Path $openplanetRoot 'PluginStorage/tm-ghosts2-0.7.2'
+    $storage = Join-Path $openplanetRoot 'PluginStorage/slopReplay'
+    if (!(Test-Path -LiteralPath (Join-Path $openplanetRoot 'Plugins/slopReplay.op') -PathType Leaf)) {
+        if (!(Test-Path -LiteralPath (Join-Path $openplanetRoot 'Plugins/tm-ghosts2-0.7.2.op') -PathType Leaf)) {
+            Write-Warning "Install slopReplay.op in $folder/Plugins first."
+            continue
+        }
+        $storage = $legacyStorage
+    }
     $watchArgs = "--watch `"$storage`""
     $helperArgs = @($watchArgs)
     if ($folder -eq 'OpenplanetTurbo') {
@@ -27,11 +36,13 @@ foreach ($folder in $openplanetFolders) {
     $runningHelpers = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'ReplayInputs.exe'"
     foreach ($arguments in $helperArgs) {
         foreach ($instance in $runningHelpers) {
-            if (!$instance.CommandLine -or $instance.ExecutablePath -eq $decoder -or
-                !$instance.CommandLine.TrimEnd().TrimEnd('"').Replace('/', '\').EndsWith($storage, [StringComparison]::OrdinalIgnoreCase) -or
-                !$instance.CommandLine.Contains($arguments.Split(' ')[0] + ' ')) {
+            if (!$instance.CommandLine -or !$instance.CommandLine.Contains($arguments.Split(' ')[0] + ' ')) {
                 continue
             }
+            $runningStorage = $instance.CommandLine.TrimEnd().TrimEnd('"').Replace('/', '\')
+            $sameStorage = $runningStorage.EndsWith($storage, [StringComparison]::OrdinalIgnoreCase)
+            $oldStorage = $storage -ne $legacyStorage -and $runningStorage.EndsWith($legacyStorage, [StringComparison]::OrdinalIgnoreCase)
+            if ((!$sameStorage -or $instance.ExecutablePath -eq $decoder) -and !$oldStorage) { continue }
             # Each helper holds a per-storage mutex until it exits.
             $previous = Get-Process -Id $instance.ProcessId -ErrorAction SilentlyContinue
             if ($previous -and $previous.Path -eq $instance.ExecutablePath) {

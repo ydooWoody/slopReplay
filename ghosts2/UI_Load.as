@@ -29,12 +29,12 @@ void DrawLoadTab() {
 
 void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_busy);
-    if (UI::Button(Icons::Download + " Load my PB")) Load_PersonalBest();
+    if (UI::Button(Icons::Play + " Watch my PB")) Load_PersonalBest(true);
     UI::EndDisabled();
 #if MP4
-    AddSimpleTooltip(g_lbVehicleContext.Length > 0 ? "Load your PB for " + g_lbVehicleContext : "Load your personal best ghost.");
+    AddSimpleTooltip(g_lbVehicleContext.Length > 0 ? "Watch your PB for " + g_lbVehicleContext : "Watch your personal best ghost.");
 #else
-    AddSimpleTooltip("Load your personal best ghost.");
+    AddSimpleTooltip("Watch your personal best ghost.");
 #endif
     UI::Separator();
     DrawLeaderboardSection(rules);
@@ -42,19 +42,19 @@ void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
 
 void DrawMedalGhosts(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_busy);
-    if (UI::Button("Bronze")) Load_Medal(1);
+    if (UI::Button("Bronze")) Load_Medal(1, true);
     UI::SameLine();
-    if (UI::Button("Silver")) Load_Medal(2);
+    if (UI::Button("Silver")) Load_Medal(2, true);
     UI::SameLine();
-    if (UI::Button("Gold")) Load_Medal(3);
+    if (UI::Button("Gold")) Load_Medal(3, true);
     UI::SameLine();
 #if TURBO
-    if (UI::Button("RTM")) Load_Medal(4);
+    if (UI::Button("RTM")) Load_Medal(4, true);
     AddSimpleTooltip("Load the Regular Trackmaster ghost.");
     UI::SameLine();
     DrawStmReplayButton();
 #else
-    if (UI::Button(Icons::Trophy + " Author")) Load_Medal(4);
+    if (UI::Button(Icons::Trophy + " Author")) Load_Medal(4, true);
 #endif
     UI::EndDisabled();
 }
@@ -103,7 +103,13 @@ void DrawReplayFileBrowser() {
             string who = i < g_browseFileWho.Length ? g_browseFileWho[i] : "";
             UI::PushID("f" + i);
             UI::BeginDisabled(foreign && !S_AllowOtherMapGhosts);
-            if (UI::Button(Icons::PlusCircle + "##load")) Load_ReplayFile(g_browseFiles[i]);
+            if (UI::Button("Watch##load")) {
+                bool useSavedReplay = false;
+#if TURBO
+                useSavedReplay = g_browseFiles[i].ToLower().EndsWith(".replay.gbx") && !foreign;
+#endif
+                Load_ReplayFile(g_browseFiles[i], useSavedReplay, true);
+            }
             UI::EndDisabled();
             // Built only when the row is actually hovered: AddSimpleTooltip returns immediately if it is
             // not, but AngelScript still evaluates the argument, so the concatenation happened for every
@@ -111,7 +117,7 @@ void DrawReplayFileBrowser() {
             if (UI::IsItemHovered()) {
                 AddSimpleTooltip(foreign
                     ? "Driven on a different map. Loading -> \"Allow ghosts from other maps\" to load it anyway."
-                    : "DataFileMgr.Replay_Load(" + g_browseFiles[i] + ")");
+                    : g_browseFiles[i]);
             }
             UI::SameLine();
             UI::AlignTextToFramePadding();
@@ -166,7 +172,7 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
         UI::TableSetupColumn("#", UI::TableColumnFlags::WidthFixed, 40);
         UI::TableSetupColumn("Name", UI::TableColumnFlags::WidthFixed, 200);
         UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 80);
-        UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed, 40);
+        UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed, 62);
         UI::TableHeadersRow();
         for (uint i = 0; i < g_lbEntries.Length; i++) {
             auto e = g_lbEntries[i];
@@ -177,9 +183,9 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
             UI::TableNextColumn(); UI::Text(FormatTime(e.score));
             UI::TableNextColumn();
             UI::BeginDisabled(stale || g_busy || g_lbBusy || rules is null || e.url.Length == 0);
-            if (UI::Button(Icons::PlusCircle + "##lb" + i)) Lb_Load(e.rank);
+            if (UI::Button("Watch##lb" + i)) Lb_Load(e.rank, true);
             UI::EndDisabled();
-            AddSimpleTooltip("Add this ghost and retrieve its recorded inputs when available");
+            AddSimpleTooltip("Watch this ghost. Playback controls open when it starts.");
         }
         UI::EndTable();
     }
