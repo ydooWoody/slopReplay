@@ -224,6 +224,16 @@ string Lb_MapDefaultVehicle() {
     return "";
 }
 
+bool Lb_IsNadeoEnvimix() {
+    auto app = App();
+    return app !is null && app.ManiaPlanetScriptAPI !is null && app.ManiaPlanetScriptAPI.LoadedTitle !is null
+        && app.ManiaPlanetScriptAPI.LoadedTitle.TitleId.ToLower() == "nadeo_envimix@bigbang1112";
+}
+
+bool Lb_UsesVanillaReplays() {
+    return g_lbVehicleContext == LbDefaultVehicle && Lb_IsNadeoEnvimix();
+}
+
 string Lb_OtherVehicleContext(const string &in context) {
     if (LbVehicles.Find(context) >= 0) return context + "2";
     if (!context.EndsWith("2")) return "";
@@ -252,7 +262,7 @@ void Lb_SelectVehicle(const string &in context, bool resolveVehicleContext = fal
     g_lbPreviousOffsets.RemoveRange(0, g_lbPreviousOffsets.Length);
     g_lbFirstRankOmitted = false;
     g_lbStatus = "";
-    Lb_Fetch(0);
+    if (!Lb_UsesVanillaReplays()) Lb_Fetch(0);
 }
 #endif
 #endif
@@ -325,7 +335,7 @@ void LbFetchInner(uint offset) {
     }
     string alternate = offset == 0 && resolveVehicle ? Lb_OtherVehicleContext(context) : "";
     bool explicitDefault = g_lbVehicleContext == LbDefaultVehicle;
-    bool tryDefault = offset == 0 && (explicitDefault || (resolveVehicle && Lb_IsMultiVehicle(g_lbCampaignContext)
+    bool tryDefault = offset == 0 && !Lb_IsNadeoEnvimix() && (explicitDefault || (resolveVehicle && Lb_IsMultiVehicle(g_lbCampaignContext)
         && (context == Lb_MapDefaultVehicle() || (alternate.Length > 0 && alternate == Lb_MapDefaultVehicle()))));
     if (explicitDefault && offset == 0) {
         context = "";

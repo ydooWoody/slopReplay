@@ -15,7 +15,7 @@ The early build numbers are listed in development order. The 1.12 builds precede
 - Left-click replay speed to go faster and right-click to go slower in both the scrubber and Playback tab.
 - Watch my PB uses your identified replay on the selected TM2 vehicle leaderboard when that row is available.
 - Keep the first seek queued when a just-selected ghost is still spawning and apply it after its playback record is ready.
-- Add a **Default car** board in TM2 title packs and try the base board when the map's default vehicle board is empty.
+- In Nadeo Envimix, choose the stock car by name to find replays for the exact original Nadeo map on ManiaExchange. Envimix Turbo can still try the game's base board when its stock vehicle board is empty.
 - Keep the timeline cursor within the engine clock's range. Resume the previous playback state if the menu or overlay closes mid-drag.
 - Unlock supported solo timelines on the first seek beyond the reachable range. Show queued seeks separately and keep the scrubber in place during the drag.
 - Fill the configured TM2 leaderboard page from the native top ten and the following ranks. Fetch replay files only when requested.

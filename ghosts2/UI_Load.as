@@ -28,6 +28,14 @@ void DrawLoadTab() {
 }
 
 void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
+#if MP4
+    if (Lb_UsesVanillaReplays()) {
+        DrawLeaderboardVehicles(rules);
+        UI::TextWrapped("ManiaExchange runs for this map's original Nadeo version.");
+        DrawManiaExchangeTab();
+        return;
+    }
+#endif
     UI::BeginDisabled(rules is null || g_busy);
     if (UI::Button(Icons::Play + " Watch my PB")) {
         bool watched = false;
@@ -251,18 +259,24 @@ void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
         native = app !is null && app.CurrentCampaign !is null ? app.CurrentCampaign.ScoreContext : native;
     }
     string selected = g_lbVehicleContext;
+    string stock = Lb_MapDefaultVehicle();
+    bool vanilla = Lb_IsNadeoEnvimix();
+    string stockLabel = stock.Length == 0 ? "Base board" : stock + (vanilla ? " (ManiaExchange)" : " (base board)");
     if (native.EndsWith("2") && Lb_OtherVehicleContext(native).Length > 0)
         native = native.SubStr(0, native.Length - 1);
-    string label = selected == LbDefaultVehicle ? "Default car" : selected.Length > 0 ? selected
+    string label = selected == LbDefaultVehicle ? stockLabel : selected.Length > 0 ? selected
         : native.Length > 0 ? "Auto (" + native + ")" : "Auto";
     UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
     UI::SetNextItemWidth(224);
     if (UI::BeginCombo("Vehicle leaderboard", label)) {
         if (UI::Selectable("Auto (current car)", selected.Length == 0)) Lb_SelectVehicle("");
         if (Lb_IsMultiVehicle(native) || UI::CollapsingHeader("Vehicle leaderboards")) {
-            if (UI::Selectable("Default car", selected == LbDefaultVehicle)) Lb_SelectVehicle(LbDefaultVehicle);
+            if (!vanilla || stock.Length > 0) {
+                if (UI::Selectable(stockLabel, selected == LbDefaultVehicle)) Lb_SelectVehicle(LbDefaultVehicle);
+            }
             for (uint i = 0; i < LbVehicles.Length; i++) {
                 string car = LbVehicles[i];
+                if (vanilla && car == stock) continue;
                 if (UI::Selectable(car, selected == car && g_lbResolveVehicleContext)) Lb_SelectVehicle(car, true);
             }
         }
