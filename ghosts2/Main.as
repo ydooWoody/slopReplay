@@ -9,18 +9,14 @@ const string MenuTitle = "\\$dd5" + Icons::HandPointerO + "\\$z " + PluginName;
 void Main() {
     trace("slopReplay++ loaded");
     g_lockAll = S_ScrubLockDefault;
-#if TURBO
-    if (S_TurboSpectateCam.Length == 0 || (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)))
-        S_TurboSpectateCam = "Cam 1";
-#else
-    if (S_SpectateCameraType > 2) S_SpectateCameraType = 1;
-#endif
+    Spectate_SyncDefaultCameras();
 #if DEV
     S_ShowWindow = true;  // dev builds: always start with the window open (agents cannot click the plugin menu)
 #endif
 }
 
 void Update(float dt) {
+    Spectate_SyncDefaultCameras();
 #if MP4 || TURBO
     CountdownReview_Update();
 #endif
@@ -31,6 +27,7 @@ void Update(float dt) {
     TimeCtl_Update(dt);
 #if MP4 || TURBO
     Analysis_UpdateLoop();
+    GearCapture_Update();
 #endif
     CamTarget_Update();
     UpdateCheck_Update();
@@ -49,6 +46,7 @@ void Cleanup() {
     Spectate_StopForUnload();
 #if MP4 || TURBO
     CountdownReview_End(true, true);
+    GearCapture_Stop("");
 #endif
     Ghosts_ForgetAll();
 }
@@ -77,10 +75,14 @@ void Render() {
 
 void RenderInterface() {
     if (!S_ShowWindow) return;
-    int width = Math::Min(620, int(float(ScreenWidth()) / UI::GetScale()) - 24);
-    UI::SetNextWindowSize(width, 340, UI::Cond::FirstUseEver);
-    // ImGui coordinates are game pixels / UI scale
+    int width = Math::Min(500, int(float(ScreenWidth()) / UI::GetScale()) - 24);
+    UI::SetNextWindowSize(width, 255, UI::Cond::FirstUseEver);
     UI::SetNextWindowPos(int(float(ScreenWidth()) / UI::GetScale()) - width - 20, 40, UI::Cond::FirstUseEver);
+    if (g_resetWindowSize) {
+        g_resetWindowSize = false;
+        UI::SetNextWindowSize(width, 255, UI::Cond::Always);
+        UI::SetNextWindowPos(int(float(ScreenWidth()) / UI::GetScale()) - width - 20, 40, UI::Cond::Always);
+    }
     if (g_moveWindow) { g_moveWindow = false; UI::SetNextWindowPos(g_moveWindowTo.x, g_moveWindowTo.y, UI::Cond::Always); }
     if (UI::Begin(MenuTitle, S_ShowWindow)) {
         DrawUpdateBanner();
@@ -95,30 +97,50 @@ void RenderInterface() {
         int loadFlags = g_selectTab == "saved" || g_selectTab == "mx" || g_selectTab == "medals"
             ? UI::TabItemFlags::SetSelected : TabFlags("load");
         if (UI::BeginTabItem("Load", loadFlags)) { DrawLoadTab(); UI::EndTabItem(); }
-        if (UI::BeginTabItem("State", TabFlags("state"))) { DrawStateTab(); UI::EndTabItem(); }
+        int debugFlags = g_selectTab == "state" ? UI::TabItemFlags::SetSelected : TabFlags("debug");
+        if (UI::BeginTabItem("Debug", debugFlags)) { DrawDebugTab(); UI::EndTabItem(); }
         UI::EndTabBar();
         if (g_selectTabFrames > 0 && --g_selectTabFrames == 0) g_selectTab = "";
     }
     UI::End();
 }
 
-void DrawStateTab() {
-    auto app = App();
-    UI::Text("PlaygroundScript: " + TypeName(app.PlaygroundScript));
-    UI::Text("CurrentPlayground: " + TypeName(app.CurrentPlayground));
+bool g_resetWindowSize;
+
+void DrawDebugTab() {
     auto map = CurrentMap();
-    UI::Text("Map: " + (map is null ? "\\$888null" : Text::OpenplanetFormatCodes(string(map.MapName)) + "  \\$888" + CurrentMapUid()));
-    auto rules = CurrentRules();
-    UI::Text("DataMgr: " + TypeName(DataMgr()));
-    UI::Text("ScoreMgr: " + TypeName(ScoreMgr()));
-    UI::Text("UIAll: " + TypeName(UiAll()));
-    UI::Text("Local login: " + GetLocalLogin() + "  \\$888user id " + LocalUserId().Value);
+    UI::TextWrapped(map is null ? "No map loaded" : Text::OpenplanetFormatCodes(string(map.MapName)));
+#if MP4
+    auto app = App();
+    auto scriptApi = app is null ? null : app.ManiaPlanetScriptAPI;
+    if (scriptApi !is null && scriptApi.LoadedTitle !is null)
+        UI::TextWrapped("Title: " + scriptApi.LoadedTitle.TitleId);
+#endif
+    UI::Text("Login: " + GetLocalLogin() + "  \\$888user id " + LocalUserId().Value);
+#if MP4 || TURBO
+    GearCapture_Draw();
+#endif
+    if (UI::Button("Reset window size")) g_resetWindowSize = true;
     UI::Separator();
+    if (!UI::CollapsingHeader("Playback diagnostics")) {
+        DrawUpdateStatus();
+        return;
+    }
+#if MP4
+    if (g_lbAutoFetched) {
+        UI::Text("Vehicle board: " + g_lbFetchedContext + " (Auto: " + g_lbAutoContext + ")");
+        if (g_lbCampaignContext.Length > 0) UI::Text("Campaign context: " + g_lbCampaignContext);
+    }
+#endif
     UI::Text("Spectating: " + (g_specActive ? "\\$8f8inst " + g_specInstId : "\\$888no"));
     UI::Text("Tracked map uid: \\$888" + g_trackedMapUid);
     UI::Text("Status: \\$888" + g_status);
     UI::Text("Time control: \\$888" + (g_clockHook is null ? "hook off" : "hook on") + ", " + g_timeCtlUpdates + " updates, " + g_timeCtlWrites + " hook writes, " + g_clock.Length + " owned clock(s)" + (g_timeCtlLastErr.Length > 0 ? ", last error: " + g_timeCtlLastErr : ""));
     UI::Text("Camera target: \\$888" + (g_camHook is null ? "hook off" : "hook on") + (g_camForcedId == CamId_None ? ", none" : ", forced id " + Text::Format("0x%08x", g_camForcedId)) + ", " + g_camHookWrites + " hook writes" + (g_camLastErr.Length > 0 ? ", last error: " + g_camLastErr : ""));
+#if MP4
+    if (g_specActive && Spectate_IsChallengeTitle())
+        UI::Text("Challenge camera: " + Spectate_ChallengeCameraState());
+#endif
 #if TURBO
     auto watched = Ghosts_FindByInstId(g_specInstId);
     if (watched !is null && watched.paused && TimeCtl_EngineGhostTime(watched) >= 0) {

@@ -8,8 +8,9 @@
 // a retry loop either - a bad day simply means no update news until tomorrow, which is the right trade for
 // a cosmetic feature.
 
-const string UpdateApiUrl = "https://api.github.com/repos/clankercode/tm-ghosts2/releases/latest";
-const string UpdateReleasesUrl = "https://github.com/clankercode/tm-ghosts2/releases/latest";
+const string UpdateRepoUrl = "https://github.com/ydooWoody/slopReplay";
+const string UpdateApiUrl = "https://api.github.com/repos/ydooWoody/slopReplay/releases?per_page=10";
+const string UpdateReleasesUrl = UpdateRepoUrl + "/releases";
 const int64 UpdateIntervalSec = 24 * 60 * 60;
 
 bool g_updBusy = false;         // a request is in flight (also stops a second one being started)
@@ -36,6 +37,7 @@ bool UpdateCheck_Due() {
 // True when the fetched version is strictly newer than the running one.
 bool UpdateAvailable() {
     return S_UpdateLatestVersion.Length > 0
+        && S_UpdateDownloadUrl.StartsWith(UpdateRepoUrl + "/releases/download/")
         && VersionIsNewer(S_UpdateLatestVersion, PluginVersion);
 }
 
@@ -79,6 +81,15 @@ bool VersionIsNewer(const string &in candidate, const string &in current) {
 
 // Called from Update(): an integer compare most frames, a clock read once a minute, a request once a day.
 void UpdateCheck_Update() {
+    if (S_UpdateSource != UpdateRepoUrl) {
+        S_UpdateSource = UpdateRepoUrl;
+        S_UpdateLastCheck = "0";
+        S_UpdateLatestVersion = "";
+        S_UpdateLatestUrl = "";
+        S_UpdateDownloadUrl = "";
+        S_UpdateNotifiedVersion = "";
+        S_UpdateDismissedVersion = "";
+    }
     if (!S_CheckForUpdates || g_updBusy) return;
     uint now = Time::Now;
     if (now < g_updNextPoll) return;
@@ -87,7 +98,7 @@ void UpdateCheck_Update() {
     startnew(UpdateCheck_Coro);
 }
 
-// The State tab's button. A person asking explicitly is not spam, but it still goes through the same
+// The Debug tab's button goes through the same
 // single-request-at-a-time guard and still records the attempt, so it cannot be leaned on.
 void UpdateCheck_Force() {
     if (g_updBusy) return;
@@ -126,14 +137,43 @@ void UpdateCheckInner() {
         return;
     }
     auto js = req.Json();
-    if (js is null || js.GetType() != Json::Type::Object || !js.HasKey("tag_name")) {
+    if (js is null || js.GetType() != Json::Type::Array) {
         g_updLastError = "unexpected response";
         trace("slopReplay++: update check got an unexpected response");
         return;
     }
-    string tag = js["tag_name"];
+    string tag, page, download;
+    for (uint i = 0; i < js.Length; i++) {
+        auto release = js[i];
+        if (release.GetType() != Json::Type::Object || bool(release["draft"])) continue;
+        string candidate = release["tag_name"];
+        if (!VersionIsNewer(candidate, tag)) continue;
+        auto assets = release["assets"];
+        string package;
+        for (uint j = 0; j < assets.Length; j++) {
+            auto asset = assets[j];
+            if (string(asset["state"]) != "uploaded") continue;
+            string name = asset["name"];
+            string filename = name.ToLower();
+            if (filename != "tm-ghosts2-0.7.2.op"
+                && !((filename.StartsWith("slopreplay++-") || filename.StartsWith("slopreplay-")) && filename.EndsWith(".op"))) continue;
+            string url = asset["browser_download_url"];
+            if (!url.StartsWith(UpdateRepoUrl + "/releases/download/")) continue;
+            package = url;
+            if (filename == "tm-ghosts2-0.7.2.op") break;
+        }
+        if (package.Length == 0) continue;
+        tag = candidate;
+        page = release["html_url"];
+        download = package;
+    }
     S_UpdateLatestVersion = tag;
-    S_UpdateLatestUrl = js.HasKey("html_url") ? string(js["html_url"]) : UpdateReleasesUrl;
+    S_UpdateLatestUrl = page.StartsWith(UpdateRepoUrl + "/releases/tag/") ? page : UpdateReleasesUrl;
+    S_UpdateDownloadUrl = download;
+    if (tag.Length == 0) {
+        g_updLastError = "No release has an installable .op attached";
+        return;
+    }
     string mine = PluginVersion;
     if (!UpdateAvailable()) {
         trace("slopReplay++: up to date (running " + mine + ", latest " + tag + ")");
@@ -144,23 +184,28 @@ void UpdateCheckInner() {
     // and chosen not to install must not nag them again tomorrow. The window line below stays either way.
     if (S_UpdateNotifiedVersion != tag) {
         S_UpdateNotifiedVersion = tag;
-        UI::ShowNotification(PluginName, "Upstream Ghosts2 " + tag + " is out (you have " + mine + ").", 10000);
+        UI::ShowNotification(PluginName, "Update " + tag + " ready. Open slopReplay++ to download it.", 10000);
     }
 }
 
 // One line under the tab bar while a newer release exists. Deliberately not a popup: it is information,
 // not an interruption.
 void DrawUpdateBanner() {
-    if (!UpdateAvailable()) return;
-    UI::AlignTextToFramePadding();
-    UI::Text("\\$fd4" + Icons::Download + " " + PluginName + " " + S_UpdateLatestVersion + " is available"
-             + " \\$888(you have " + PluginVersion + ")");
+    if (!UpdateAvailable() || S_UpdateDismissedVersion == S_UpdateLatestVersion) return;
+    UI::PushID("update-banner");
+    UI::TextWrapped("\\$fd4" + Icons::Download + " Update " + S_UpdateLatestVersion + " is available");
+    DrawUpdateLinks();
     UI::SameLine();
-    if (UI::Button("Open releases page##g2-upd")) OpenBrowserURL(S_UpdateLatestUrl);
-    UI::SameLine();
-    if (UI::Button("Copy link##g2-upd")) IO::SetClipboard(S_UpdateLatestUrl);
-    AddSimpleTooltip(S_UpdateLatestUrl);
+    if (UI::Button("Dismiss##g2-upd")) S_UpdateDismissedVersion = S_UpdateLatestVersion;
+    UI::PopID();
     UI::Separator();
+}
+
+void DrawUpdateLinks() {
+    if (UI::Button("Download .op")) OpenBrowserURL(S_UpdateDownloadUrl);
+    AddSimpleTooltip("Close the game before replacing tm-ghosts2-0.7.2.op in its Openplanet Plugins folder.");
+    UI::SameLine();
+    if (UI::Button("Release notes")) OpenBrowserURL(S_UpdateLatestUrl);
 }
 
 void DrawUpdateStatus() {
@@ -175,4 +220,5 @@ void DrawUpdateStatus() {
     if (UI::Button("Check for updates now")) UpdateCheck_Force();
     UI::EndDisabled();
     AddSimpleTooltip("Asks GitHub once. The automatic check runs at most once every 24 hours.");
+    if (UpdateAvailable()) DrawUpdateLinks();
 }

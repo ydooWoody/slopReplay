@@ -61,9 +61,9 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             hud.steer = RecordedSteering(run, input);
             hud.throttle = float(input["throttle"]);
             hud.brake = float(input["brake"]);
+            hud.hasInputs = true;
+            hud.source = "Recorded inputs";
         }
-        hud.hasInputs = true;
-        hud.source = "Recorded inputs";
         if (S_DrivingHudSpikes) hud.spikes = RecordedSpikeCount(run, time);
         auto telemetry = run.HasKey("vehicle") ? run["vehicle"] : null;
         uint vehicleIndex;
@@ -134,6 +134,17 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         }
     }
 #endif
+    if (S_DrivingHudGear && run !is null && LooksLikeGhostFile(ghost.source)
+        && ghost.recordedLeaderboardPath.Length > 0 && run.HasKey("capturedGears")) {
+        auto captured = RecordedEntryAt(run["capturedGears"], time);
+        if (captured !is null) {
+            int gear = int(captured["gear"]);
+            if (gear >= 0 && gear <= 12) {
+                hud.gear = uint(gear);
+                hud.gearConfidence = -1.0f;
+            }
+        }
+    }
     if (!hud.hasInputs) hud.source = "Ghost inputs unavailable";
 }
 
@@ -146,36 +157,35 @@ const float HudWidth = 284;
 const float HudPadGap = 7;
 const float HudPadWidth = 260;
 const float HudPadHeight = HudPadWidth * 200.0f / 350.0f;
-const vec4 HudPadIdle(0.0f, 0.0f, 0.0f, 0.7f);
 
 void DrivingHud_DrawAxis(UI::DrawList@ draw, const vec2 &in base, float reach, float halfHeight, float amount, float scale) {
     vec2 top = base - vec2(0, halfHeight), bottom = base + vec2(0, halfHeight);
     vec2 tip = base + vec2(reach, 0);
-    draw.AddQuadFilled(top, bottom, tip, tip, HudPadIdle);
+    draw.AddQuadFilled(top, bottom, tip, tip, S_DrivingHudIdle);
     if (amount > 0) {
         draw.AddQuadFilled(top, Math::Lerp(top, tip, amount), Math::Lerp(bottom, tip, amount), bottom, S_DrivingHudActive);
         if (S_DrivingHudSteerPercent) {
             string percentage = int(Math::Round(amount * 100.0f)) + "%";
             float x = reach < 0 ? base.x - (7.0f + percentage.Length * 9.0f) * scale : base.x + 7.0f * scale;
-            draw.AddText(vec2(x, base.y - 9 * scale), S_DrivingHudOutline, percentage, null, 18 * scale);
+            draw.AddText(vec2(x, base.y - 9 * scale), S_DrivingHudArrows, percentage, null, 18 * scale);
         }
     }
-    draw.AddTriangle(top, bottom, tip, S_DrivingHudOutline, 2.25f * scale);
+    draw.AddTriangle(top, bottom, tip, S_DrivingHudOutline, S_DrivingHudOutlineWidth * scale);
 }
 
 void DrivingHud_DrawPedal(UI::DrawList@ draw, const vec2 &in pos, const vec2 &in size, bool up, float amount, float scale) {
     vec4 bounds(pos.x, pos.y, size.x, size.y);
-    draw.AddRectFilled(bounds, HudPadIdle, 5 * scale);
+    draw.AddRectFilled(bounds, S_DrivingHudIdle, 5 * scale);
     if (amount > 0) {
         float filled = size.y * amount;
         draw.AddRectFilled(vec4(pos.x, pos.y + size.y - filled, size.x, filled), S_DrivingHudActive, 5 * scale);
     }
-    draw.AddRect(bounds, S_DrivingHudOutline, 5 * scale, 2.25f * scale);
+    draw.AddRect(bounds, S_DrivingHudOutline, 5 * scale, S_DrivingHudOutlineWidth * scale);
     vec2 center = pos + size * 0.5f;
     float dy = (up ? 3.0f : -3.0f) * scale;
     vec2 tip = center - vec2(0, dy);
-    draw.AddLine(center + vec2(-6 * scale, dy), tip, S_DrivingHudOutline, 2.25f * scale);
-    draw.AddLine(tip, center + vec2(6 * scale, dy), S_DrivingHudOutline, 2.25f * scale);
+    draw.AddLine(center + vec2(-6 * scale, dy), tip, S_DrivingHudArrows, 2.25f * scale);
+    draw.AddLine(tip, center + vec2(6 * scale, dy), S_DrivingHudArrows, 2.25f * scale);
 }
 
 // The uniform gamepad layout from Miss's MIT-licensed Dashboard (codecat/tm-dashboard).
@@ -205,7 +215,28 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     UI::Dummy(vec2(HudWidth, fullHeight) * scale);
     if (headerHeight > 0)
         draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, headerHeight * scale), S_DrivingHudBackground, 11 * scale);
-    if (source.Length > 0) draw.AddText(pos + vec2(12, 8) * scale, HudMuted, source, null, 16 * scale);
+    vec2 sourcePos = pos + vec2(12, 8) * scale;
+    float sourceFontSize = 16 * scale;
+    string prefix = source;
+    bool showSpikes = S_DrivingHudSpikes && hud.spikes >= 0;
+    if (showSpikes && prefix.Length > 0) prefix += "  /  ";
+    if (prefix.Length > 0) draw.AddText(sourcePos, HudMuted, prefix, null, sourceFontSize);
+    if (showSpikes) {
+#if TURBO
+        if (prefix.Length > 0) sourcePos.x += Draw::MeasureString(prefix, null, sourceFontSize).x;
+#else
+        if (prefix.Length > 0) sourcePos.x += UI::MeasureString(prefix, null, sourceFontSize).x;
+#endif
+        vec4 color = HudMuted;
+        if (S_DrivingHudSpikeColors) {
+            float level = Math::Clamp(float(hud.spikes) / 12.0f, 0.0f, 1.0f);
+            vec4 amber = vec4(1.0f, 0.78f, 0.39f, 1.0f);
+            vec4 high = vec4(1.0f, 0.45f, 0.41f, 1.0f);
+            color = level < 0.5f ? HudMuted + (amber - HudMuted) * (level * 2.0f)
+                                 : amber + (high - amber) * ((level - 0.5f) * 2.0f);
+        }
+        draw.AddText(sourcePos, color, (hud.spikesSampled ? "~" : "") + hud.spikes + " spikes/s", null, sourceFontSize);
+    }
 
     float rowY = sourceRow ? 26 : 7;
     float column = 12;
@@ -273,8 +304,6 @@ void DrawDrivingHud() {
     float scale = Math::Clamp(S_DrivingHudScale, 0.6f, 1.5f);
     int x = 8 + int(S_DrivingHudX * Math::Max(0.0f, width - HudWidth * scale - 28));
     string source = S_DrivingHudSource ? hud.source : "";
-    if (S_DrivingHudSpikes && hud.spikes >= 0)
-        source += (source.Length > 0 ? "  /  " : "") + (hud.spikesSampled ? "~" : "") + hud.spikes + " spikes/s";
     // Reserve enabled rows when telemetry drops out for a frame, including at idle.
     bool sourceRow = S_DrivingHudSource || (S_DrivingHudSpikes && target !is null);
     float headerHeight = (sourceRow ? 26.0f : 7.0f)

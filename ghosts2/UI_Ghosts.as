@@ -8,9 +8,10 @@ void DrawGhostsTab() {
         return;
     }
 
-    UI::BeginDisabled(rules is null);
-    if (UI::Button(Icons::Trash + " Remove all")) Ghosts_RemoveAll();
+    UI::BeginDisabled(rules is null || !Ghosts_HasRemovable());
+    if (UI::Button(Icons::Trash + " Remove plugin ghosts")) Ghosts_RemoveAll();
     UI::EndDisabled();
+    AddSimpleTooltip("Remove the ghosts added by slopReplay++. The game or title pack manages its own opponents.");
     // Where the camera cannot be pointed at a ghost at all, both camera buttons are dead weight: say why
     // once instead of showing two controls that can never do anything.
     string camWhy = CamTarget_WhyNotReady();
@@ -28,7 +29,7 @@ void DrawGhostsTab() {
         AddSimpleTooltip("Point the camera back at your car if it is still following a ghost");
     }
     UI::SameLine();
-    UI::Text("\\$888" + race.RaceGhosts.Length + " engine, " + g_ghosts.Length + " ours");
+    UI::Text("\\$888" + race.RaceGhosts.Length + " engine, " + g_ghosts.Length + " tracked");
     AddSimpleTooltip("Ghosts the game itself put in the race, and ghosts loaded by slopReplay++.");
     if (camWhy.Length > 0) {
         UI::TextWrapped("\\$888" + Icons::VideoCamera + " " + camWhy + ".");
@@ -87,7 +88,7 @@ void DrawRaceGhostsTable(CTrackManiaRace@ race, CTrackManiaRaceRules@ rules) {
         } else {
             UI::Text("\\$8f8" + pg.instId);
             UI::SameLine();
-            UI::BeginDisabled(rules is null);
+            UI::BeginDisabled(rules is null || !Ghosts_CanRemove(pg));
             if (UI::Button(Icons::Times + "##rm")) Ghosts_Remove(pg);
             UI::EndDisabled();
             AddSimpleTooltip("RaceGhost_Remove");
@@ -145,33 +146,37 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
                          : canQueue ? "Follow automatically when the run starts"
                          : specWhy.Length > 0 ? specWhy : "Spectate this ghost");
         UI::SameLine();
+        UI::BeginDisabled(!Ghosts_CanRemove(pg) || pg.inRace);
         if (UI::Button(Icons::Refresh + "##readd")) {
             pg.gaveUp = false;
             pg.failedReAdds = 0;
             if (Ghosts_PushToRace(pg)) Ghosts_RequestSpawnForAdd();
         }
+        UI::EndDisabled();
         AddSimpleTooltip("Re-add now (RaceGhost_Add)");
         UI::SameLine();
         UI::BeginDisabled(g_busy);
-        UI::BeginDisabled(pg.ghost is null);
+        UI::BeginDisabled(pg.ghost is null && (!pg.adopted || !pg.inRace));
         if (UI::Button(Icons::FloppyO + "##save")) {
             // Saving is a file write on MP4 but a write into the map's own record table on Turbo, where
             // storing someone else's ghost as your record is not something to do on a stray click.
             if (SaveNeedsConfirm) UI::OpenPopup("g2-save-confirm");
-            else Save_Ghost(pg.ghost, SuggestedSaveName(pg));
+            else Save_TrackedGhost(pg, SuggestedSaveName(pg));
         }
         UI::EndDisabled();
         UI::EndDisabled();
         AddSimpleTooltip(SaveHint(SuggestedSaveName(pg)));
         if (UI::BeginPopup("g2-save-confirm")) {
             UI::TextWrapped(SaveConfirmText(pg.DisplayName()));
-            if (UI::Button("Store##g2-save-yes")) { Save_Ghost(pg.ghost, SuggestedSaveName(pg)); UI::CloseCurrentPopup(); }
+            if (UI::Button("Store##g2-save-yes")) { Save_TrackedGhost(pg, SuggestedSaveName(pg)); UI::CloseCurrentPopup(); }
             UI::SameLine();
             if (UI::Button("Cancel##g2-save-no")) UI::CloseCurrentPopup();
             UI::EndPopup();
         }
         UI::SameLine();
+        UI::BeginDisabled(!Ghosts_CanRemove(pg));
         if (UI::Button(Icons::Times + "##rm")) @toRemove = pg;
+        UI::EndDisabled();
         AddSimpleTooltip("Remove from race and stop tracking");
         UI::EndDisabled();
         UI::PopID();
@@ -184,10 +189,8 @@ void DrawPlaybackTab() {
 #if MP4 || TURBO
     CountdownReview_Draw();
 #endif
-    S_ShowCarNames = UI::Checkbox("Show car names", S_ShowCarNames);
-    AddSimpleTooltip("Keep in-game car names visible without the game's keyboard shortcut.");
     if (!TimeCtl_Available()) {
-        UI::TextDisabled("Playback control needs a TrackMania race" + (S_TimeControl ? "" : " and the Time control setting") + ".");
+        UI::TextDisabled("Playback control needs a TrackMania race" + (S_TimeControl ? "" : " and the Scrubber setting") + ".");
         return;
     }
     auto members = Lock_Members();

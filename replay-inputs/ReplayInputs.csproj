@@ -4,8 +4,10 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="*.cs" />
     <PackageReference Include="GBX.NET" Version="2.5.2" />
     <PackageReference Include="GBX.NET.LZO" Version="2.1.5" />
     <EmbeddedResource Include="stm-009-recreation.Ghost.Gbx" LogicalName="stm-009-recreation.Ghost.Gbx" />

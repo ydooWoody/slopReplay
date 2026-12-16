@@ -21,8 +21,11 @@ string g_lbZone = "";
 const array<string> LbVehicles = {"CanyonCar", "StadiumCar", "ValleyCar", "LagoonCar", "TrafficCar",
     "DesertCar", "SnowCar", "RallyCar", "IslandCar", "BayCar", "CoastCar"};
 string g_lbVehicleContext = "";
+bool g_lbResolveVehicleContext = false;
 string g_lbFetchedContext = "";
 string g_lbAutoContext = "";
+string g_lbCampaignContext = "";
+uint64 g_lbNextContextCheck = 0;
 #endif
 uint g_lbOffset = 0;
 bool g_lbFirstRankOmitted = false;
@@ -45,7 +48,24 @@ uint Lb_PreviousPageOffset() {
 }
 
 bool Lb_WantAutoFetch() {
-    return !g_lbBusy && g_lbEntries.Length == 0 && !g_lbAutoFetched;
+    if (g_lbBusy || g_busy) return false;
+#if MP4
+    if (!Race_RunStarted() || InGameMenuOpen()) return false;
+    if (g_lbAutoFetched && g_lbVehicleContext.Length == 0 && Time::Now >= g_lbNextContextCheck) {
+        g_lbNextContextCheck = Time::Now + 1000;
+        string active = Lb_ActiveVehicleContext(g_lbCampaignContext);
+        if (active != g_lbAutoContext) {
+            g_lbAutoContext = active;
+            g_lbFetchedContext = "";
+            g_lbEntries.RemoveRange(0, g_lbEntries.Length);
+            g_lbOffset = 0;
+            g_lbFirstRankOmitted = false;
+            g_lbStatus = "";
+            g_lbAutoFetched = false;
+        }
+    }
+#endif
+    return g_lbEntries.Length == 0 && !g_lbAutoFetched;
 }
 
 // The cached list belongs to one map. Dropped as soon as the map changes so a stale board is never shown
@@ -59,8 +79,11 @@ void Lb_OnMapChanged() {
     g_lbAutoFetched = false;
 #if MP4
     g_lbVehicleContext = "";
+    g_lbResolveVehicleContext = false;
     g_lbFetchedContext = "";
     g_lbAutoContext = "";
+    g_lbCampaignContext = "";
+    g_lbNextContextCheck = 0;
 #endif
 }
 
@@ -119,18 +142,33 @@ string Lb_ActiveVehicleContext(const string &in campaignContext) {
     // Some title packs keep the campaign's original context after the player
     // picks a different car. Only substitute when the title uses vehicle boards.
     string suffix = campaignContext.EndsWith("2") ? "2" : "";
-    if (LbVehicles.Find(campaignContext.SubStr(0, campaignContext.Length - suffix.Length)) < 0)
-        return campaignContext;
+    if (!Lb_IsMultiVehicle(campaignContext)) return campaignContext;
     auto client = Lb_ClientApp();
-    if (client is null) return campaignContext;
-    for (uint i = 0; i < client.UILayers.Length; i++) {
+    for (uint i = 0; client !is null && i < client.UILayers.Length; i++) {
         auto layer = client.UILayers[i];
         if (layer is null || layer.LocalPage is null) continue;
         auto map = cast<CGameManialinkFrame>(layer.LocalPage.GetFirstChild("FrameMap"));
         string car = Lb_RecordLabel(map, "LabelCar").Trim();
         if (LbVehicles.Find(car) >= 0) return car + suffix;
     }
+    // Challenge Campaign appends the selected car to the loaded map name.
+    // Its campaign context can be empty and it does not use Envimix's FrameMap.
+    auto map = CurrentMap();
+    if (map !is null && Lb_IsChallengeCampaign()) {
+        string name = Text::StripFormatCodes(string(map.MapName)).Trim();
+        int bracket = name.LastIndexOf("[");
+        if (bracket >= 0 && name.EndsWith("]")) {
+            string car = name.SubStr(bracket + 1, name.Length - uint(bracket) - 2);
+            if (LbVehicles.Find(car) >= 0) return car + suffix;
+        }
+    }
     return campaignContext;
+}
+
+bool Lb_IsChallengeCampaign() {
+    auto app = App();
+    if (app is null || app.ManiaPlanetScriptAPI is null || app.ManiaPlanetScriptAPI.LoadedTitle is null) return false;
+    return app.ManiaPlanetScriptAPI.LoadedTitle.TitleId.ToLower() == "challenge_campaign@bigbang1112";
 }
 
 // The replay API can return an older nickname. Match the active records
@@ -176,9 +214,27 @@ bool Lb_IsMultiVehicle(const string &in context) {
     return title.Contains("envimix") || title.Contains("challenge");
 }
 
-void Lb_SelectVehicle(const string &in context) {
-    if (g_lbVehicleContext == context || g_lbBusy || g_busy) return;
+string Lb_OtherVehicleContext(const string &in context) {
+    if (LbVehicles.Find(context) >= 0) return context + "2";
+    if (!context.EndsWith("2")) return "";
+    string base = context.SubStr(0, context.Length - 1);
+    return LbVehicles.Find(base) >= 0 ? base : "";
+}
+
+bool Lb_HasPlayableReplay(CWebServicesTaskResult_NaturalLeaderBoardInfoListScript@ task) {
+    if (!task.HasSucceeded) return false;
+    for (uint i = 0; i < task.LeaderBoardInfo.Length; i++) {
+        auto row = task.LeaderBoardInfo[i];
+        if (row !is null && row.ReplayUrl.Length > 0 && string(row.FileName).Length > 0) return true;
+    }
+    return false;
+}
+
+void Lb_SelectVehicle(const string &in context, bool resolveVehicleContext = false) {
+    if ((g_lbVehicleContext == context && g_lbResolveVehicleContext == resolveVehicleContext) || g_lbBusy || g_busy) return;
     g_lbVehicleContext = context;
+    g_lbResolveVehicleContext = resolveVehicleContext;
+    g_lbFetchedContext = "";
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
     g_lbMapUid = "";
     g_lbOffset = 0;
@@ -227,8 +283,16 @@ void LbFetchInner(uint offset) {
     string context = Lb_ScoreContext(rules.DataFileMgr, uid);
 #if MP4
     string activeContext = Lb_ActiveVehicleContext(context);
+    g_lbCampaignContext = context;
+    g_lbAutoContext = activeContext;
     context = activeContext;
-    if (g_lbVehicleContext.Length > 0) context = g_lbVehicleContext;
+    bool resolveVehicle = g_lbResolveVehicleContext || g_lbVehicleContext.Length == 0;
+    if (g_lbVehicleContext.Length > 0) {
+        context = g_lbVehicleContext;
+        if (g_lbResolveVehicleContext && activeContext.EndsWith("2")) context += "2";
+    }
+    if (g_lbFetchedContext.Length > 0 && offset > 0) context = g_lbFetchedContext;
+    string alternate = offset == 0 && resolveVehicle ? Lb_OtherVehicleContext(context) : "";
 #endif
     uint count = Lb_PageSizeAt(offset);
     g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
@@ -239,6 +303,25 @@ void LbFetchInner(uint offset) {
     if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
     uint deadline = Time::Now + 20000;
     while (task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
+#if MP4
+    // A title can serve its default vehicle under one context and the other
+    // cars under the alternate spelling. Use at most one native retry.
+    if (alternate.Length > 0 && LbFetchStillWanted() && !task.IsProcessing && !Lb_HasPlayableReplay(task)) {
+        auto alt = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, alternate, wstring(zone), 0, count);
+        if (alt !is null) {
+            while (alt.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
+            if (LbFetchStillWanted() && (Lb_HasPlayableReplay(alt)
+                || (alt.HasSucceeded && alt.LeaderBoardInfo.Length > 0 && (!task.HasSucceeded || task.LeaderBoardInfo.Length == 0)))) {
+                rules.ScoreMgr.TaskResult_Release(task.Id);
+                @task = alt;
+                context = alternate;
+            } else {
+                if (alt.IsProcessing) alt.Cancel();
+                rules.ScoreMgr.TaskResult_Release(alt.Id);
+            }
+        }
+    }
+#endif
     if (!LbFetchStillWanted() || task.IsProcessing) {
         if (task.IsProcessing) task.Cancel();
         rules.ScoreMgr.TaskResult_Release(task.Id);
@@ -265,8 +348,8 @@ void LbFetchInner(uint offset) {
         g_lbOffset = offset;
         if (offset == 0) g_lbFirstRankOmitted = g_lbEntries.Length > 0 && g_lbEntries[0].rank == 2;
 #if MP4
-        if (offset == 0 && context == activeContext) Lb_UseRecordsPanelNames(zone);
-        g_lbAutoContext = activeContext;
+        if (offset == 0 && (context == activeContext || (resolveVehicle && context == Lb_OtherVehicleContext(activeContext))))
+            Lb_UseRecordsPanelNames(zone);
         g_lbFetchedContext = context;
 #endif
         g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s)";

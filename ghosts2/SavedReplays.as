@@ -2,11 +2,26 @@ class SavedReplay {
     string path;
     string relativePath;
     string mapUid;
+    string car;
+    bool carChecked;
     uint time = 0xffffffff;
 }
 
+class SavedReplayGroup {
+    array<SavedReplay@> files;
+    string label;
+    bool expanded;
+}
+
+class SavedReplayListLine {
+    SavedReplayGroup@ group;
+    SavedReplay@ file;
+    bool nested;
+}
+
 array<SavedReplay@> g_savedReplays;
-array<SavedReplay@> g_savedVisible;
+array<SavedReplayGroup@> g_savedVisible;
+array<SavedReplayListLine@> g_savedLines;
 string g_savedRoot;
 string g_savedMapUid;
 string g_savedFilter;
@@ -85,14 +100,76 @@ void SavedReplays_Filter(const string &in mapUid) {
     g_savedVisible.RemoveRange(0, g_savedVisible.Length);
     g_savedMapMatches = 0;
     string query = g_savedFilter.Trim().ToLower();
+    dictionary byTime;
     for (uint i = 0; i < g_savedReplays.Length; i++) {
         auto row = g_savedReplays[i];
         if (row.mapUid != mapUid) continue;
+        if (!row.carChecked) {
+            row.car = SavedReplays_CarFromName(row.relativePath);
+            row.carChecked = true;
+        }
         g_savedMapMatches++;
-        if (query.Length == 0 || row.relativePath.ToLower().Contains(query)
-            || (row.time < 0x7fffffff && FormatTime(row.time).Contains(query)))
-            g_savedVisible.InsertLast(row);
+        bool timed = row.time > 0 && row.time < 0x7fffffff;
+        if (query.Length > 0 && !row.relativePath.ToLower().Contains(query)
+            && !row.car.ToLower().Contains(query) && !(timed && FormatTime(row.time).Contains(query))) continue;
+        SavedReplayGroup@ group;
+        string key = "" + row.time;
+        if (timed) byTime.Get(key, @group);
+        if (group is null) {
+            @group = SavedReplayGroup();
+            g_savedVisible.InsertLast(group);
+            if (timed) byTime.Set(key, @group);
+        }
+        group.files.InsertLast(row);
     }
+    for (uint i = 0; i < g_savedVisible.Length; i++) {
+        auto group = g_savedVisible[i];
+        if (group.files.Length <= 1) continue;
+        auto first = group.files[0];
+        string car = first.car;
+        for (uint j = 1; j < group.files.Length; j++) {
+            string next = group.files[j].car;
+            if (next.Length == 0) continue;
+            if (car.Length > 0 && car != next) { car = ""; break; }
+            car = next;
+        }
+        group.label = FormatTime(first.time) + (car.Length > 0 ? "  " + car : "")
+            + "  ·  " + group.files.Length + " files";
+    }
+    SavedReplays_BuildLines();
+}
+
+void SavedReplays_BuildLines() {
+    g_savedLines.RemoveRange(0, g_savedLines.Length);
+    for (uint i = 0; i < g_savedVisible.Length; i++) {
+        auto group = g_savedVisible[i];
+        SavedReplayListLine line;
+        if (group.files.Length == 1) {
+            @line.file = group.files[0];
+            g_savedLines.InsertLast(line);
+            continue;
+        }
+        @line.group = group;
+        g_savedLines.InsertLast(line);
+        if (!group.expanded) continue;
+        for (uint j = 0; j < group.files.Length; j++) {
+            SavedReplayListLine fileLine;
+            @fileLine.file = group.files[j];
+            fileLine.nested = true;
+            g_savedLines.InsertLast(fileLine);
+        }
+    }
+}
+
+string SavedReplays_CarFromName(const string &in path) {
+#if MP4
+    string name = BaseName(path);
+    for (uint i = 0; i < LbVehicles.Length; i++) {
+        string car = LbVehicles[i];
+        if (name.Contains("[" + car + "]") || name.Contains("_" + car + "_")) return car;
+    }
+#endif
+    return "";
 }
 
 void SavedReplays_Scan() {
@@ -109,9 +186,13 @@ void SavedReplays_Scan() {
 #if MP4
             string mxFolder = Mx_ReplayFolder().ToLower();
 #endif
+            uint sliceStarted = Time::Now;
             for (uint i = 0; i < entries.Length; i++) {
                 g_savedScanned = i;
-                if (i % 32 == 0) yield();
+                if (i % 32 == 0 || Time::Now - sliceStarted >= 2) {
+                    yield();
+                    sliceStarted = Time::Now;
+                }
                 string path = entries[i].Replace("\\", "/");
                 string key = path.ToLower();
                 if (!key.EndsWith(".replay.gbx")) continue;
@@ -138,6 +219,19 @@ void SavedReplays_Refresh() {
 }
 
 bool g_browseSavedReplayFiles = false;
+
+void SavedReplays_DrawFile(SavedReplay@ row, bool showTime) {
+    string title = showTime && row.time < 0x7fffffff ? FormatTime(row.time) + "  " : "";
+    if (row.car.Length > 0) title += row.car + "  ";
+    title += row.relativePath;
+    UI::PushID(row.path);
+    bool selected = g_scrubGhost !is null && g_scrubGhost.source == row.path;
+    UI::BeginDisabled(g_busy);
+    if (UI::Selectable(title, selected)) Load_ReplayFile(row.path, true);
+    UI::EndDisabled();
+    AddSimpleTooltip("Load this replay and follow it when its ghost starts.");
+    UI::PopID();
+}
 
 void DrawSavedReplaysTab() {
     if (UI::Button(g_browseSavedReplayFiles ? "Back to this map's saved replays" : "Browse files")) {
@@ -170,30 +264,34 @@ void DrawSavedReplaysTab() {
         return;
     }
     if (filterChanged || g_savedMapUid != mapUid) SavedReplays_Filter(mapUid);
-    string count = "" + g_savedMapMatches;
-    if (g_savedVisible.Length != g_savedMapMatches) count = g_savedVisible.Length + " of " + count;
-    UI::Text(count + (g_savedMapMatches == 1 ? " saved replay for this map" : " saved replays for this map"));
+    UI::Text(g_savedMapMatches + (g_savedMapMatches == 1 ? " replay file for this map" : " replay files for this map"));
 #if TURBO
     if (!IO::FileExists(IO::FromStorageFolder("turbo-saved-replays.json")))
         UI::TextWrapped("Start the bundled ReplayInputs helper to load saved ghosts in Turbo.");
 #endif
     if (g_savedVisible.IsEmpty()) return;
-    if (UI::BeginChild("saved-replays-list", vec2(0, 240), true, UI::WindowFlags::HorizontalScrollbar)) {
-        UI::ListClipper clipper(int(g_savedVisible.Length));
+    bool rebuildLines = false;
+    float listHeight = Math::Clamp(UI::GetContentRegionAvail().y, 75.0f, 240.0f);
+    if (UI::BeginChild("saved-replays-list", vec2(0, listHeight), true, UI::WindowFlags::HorizontalScrollbar)) {
+        UI::ListClipper clipper(int(g_savedLines.Length));
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
-                auto row = g_savedVisible[i];
-                string title = row.time < 0x7fffffff ? FormatTime(row.time) + "  " : "";
-                title += row.relativePath;
-                UI::PushID(i);
-                bool selected = g_scrubGhost !is null && g_scrubGhost.source == row.path;
-                UI::BeginDisabled(g_busy);
-                if (UI::Selectable(title, selected)) Load_ReplayFile(row.path, true);
-                UI::EndDisabled();
-                AddSimpleTooltip("Load this replay and follow it when its ghost starts.");
-                UI::PopID();
+                auto line = g_savedLines[i];
+                if (line.group !is null) {
+                    auto group = line.group;
+                    string title = (group.expanded ? Icons::CaretDown : Icons::CaretRight) + "  " + group.label;
+                    if (UI::Selectable(title + "##saved-time-" + group.files[0].time, false)) {
+                        group.expanded = !group.expanded;
+                        rebuildLines = true;
+                    }
+                } else {
+                    if (line.nested) UI::Indent();
+                    SavedReplays_DrawFile(line.file, !line.nested);
+                    if (line.nested) UI::Unindent();
+                }
             }
         }
     }
     UI::EndChild();
+    if (rebuildLines) SavedReplays_BuildLines();
 }

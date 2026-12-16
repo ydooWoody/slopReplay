@@ -174,13 +174,13 @@ void DrawScrubberWindow() {
     // Step scales with playback speed: ¼x → 25 ms, 1x → 100 ms, 2x → 200 ms; min 1 ms.
     int step = Math::Max(1, int(float(S_ScrubStepMs) * pg.speed + 0.5f));
     if (UI::Button(Icons::StepBackward + "##sb")) Ctl_Seek(pg, uint(Math::Max(0, displayTime - step)));
-    AddSimpleTooltip("Back " + step + " ms");
+    AddSimpleTooltip("Back " + step + " ms" + ReplayHotkeyHint(S_HotkeyBack));
     UI::SameLine();
     if (UI::Button((pg.paused ? "Play" : "Pause") + "##pp")) Ctl_SetPaused(pg, !pg.paused);
-    AddSimpleTooltip(pg.paused ? "Resume" : "Pause");
+    AddSimpleTooltip((pg.paused ? "Resume" : "Pause") + ReplayHotkeyHint(S_HotkeyPlayback));
     UI::SameLine();
     if (UI::Button(Icons::StepForward + "##sf")) Ctl_Seek(pg, uint(Math::Min(maxT, displayTime + step)));
-    AddSimpleTooltip("Forward " + step + " ms");
+    AddSimpleTooltip("Forward " + step + " ms" + ReplayHotkeyHint(S_HotkeyForward));
     UI::SameLine();
     if (UI::Button("Speed: " + SpeedLabel(pg.speed))) UI::OpenPopup("g2-speed");
     AddSimpleTooltip("Choose how fast the ghost plays.");
@@ -207,11 +207,11 @@ void DrawScrubberWindow() {
         bool isSpec = anySpec && (locked || g_specInstId == pg.instId);
         if (isSpec) {
             if (UI::Button(Icons::EyeSlash + "##stop-following")) Spectate_Stop();
-            AddSimpleTooltip("Stop following");
+            AddSimpleTooltip("Stop following" + ReplayHotkeyHint(S_HotkeyFollow));
             UI::SameLine();
         }
         if (UI::Button("Follow")) UI::OpenPopup("g2-spec-menu");
-        AddSimpleTooltip("Pick a ghost to watch. The timeline switches to that ghost.");
+        AddSimpleTooltip("Pick a ghost to watch. The timeline switches to that ghost." + ReplayHotkeyHint(S_HotkeyFollow));
         if (UI::BeginPopup("g2-spec-menu")) {
             DrawSpectateMenu();
             UI::EndPopup();
@@ -221,13 +221,14 @@ void DrawScrubberWindow() {
         string cameraLabel = Spectate_TurboCamLabel();
         if (cameraLabel == TurboGhostChaseClose) cameraLabel = "Close chase";
         if (UI::Button("Cam: " + cameraLabel)) UI::OpenPopup("g2-camera");
-        AddSimpleTooltip("Change the view while following a ghost. On Turbo maps with a forced camera at the start, use Freeze start for ghost review first.");
+        AddSimpleTooltip("Change the view while following a ghost" + ReplayHotkeyHint(S_HotkeyCamera)
+            + ". On Turbo maps with a forced camera at the start, use Freeze start for ghost review first.");
         if (UI::BeginPopup("g2-camera")) {
             auto kinds = CamTarget_TurboCameraChoices();
             for (uint i = 0; i < kinds.Length; i++) {
                 string kind = kinds[i];
-                if (UI::MenuItem(kind, "", S_TurboSpectateCam == kind)) {
-                    S_TurboSpectateCam = kind;
+                if (UI::MenuItem(kind, "", g_turboSpectateCam == kind)) {
+                    g_turboSpectateCam = kind;
                     if (!g_specActive && CamTarget_GhostHasVis(pg)) Spectate_Start(pg.instId);
                     CamTarget_SetTurboCamKind(kind);
                 }
@@ -235,19 +236,19 @@ void DrawScrubberWindow() {
             UI::EndPopup();
         }
 #else
-        if (UI::Button("Cam: " + Spectate_CameraLabel(S_SpectateCameraType))) UI::OpenPopup("g2-camera");
-        AddSimpleTooltip("Choose a camera for the ghost you are following.");
+        if (UI::Button("Cam: " + Spectate_CameraLabel(g_spectateCameraType))) UI::OpenPopup("g2-camera");
+        AddSimpleTooltip("Choose a replay camera" + ReplayHotkeyHint(S_HotkeyCamera));
         if (UI::BeginPopup("g2-camera")) {
             for (uint i = 0; i < SpecCamTypes.Length; i++) {
                 uint type = SpecCamTypes[i];
                 if (type == 1) continue;
-                if (UI::MenuItem(Spectate_CameraLabel(type), "", S_SpectateCameraType == type))
+                if (UI::MenuItem(Spectate_CameraLabel(type), "", g_spectateCameraType == type))
                     Spectate_SetCameraType(type);
             }
             const array<string> followLabels = {"Cam 1", "Cam 2", "Cam 3"};
             for (uint i = 0; i < followLabels.Length; i++) {
-                if (UI::MenuItem(followLabels[i], "", S_SpectateCameraType == 1 && S_SpectateFollowCam == i + 1)) {
-                    S_SpectateFollowCam = i + 1;
+                if (UI::MenuItem(followLabels[i], "", g_spectateCameraType == 1 && g_spectateFollowCam == i + 1)) {
+                    g_spectateFollowCam = i + 1;
                     Spectate_SetCameraType(1);
                 }
             }

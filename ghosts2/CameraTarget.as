@@ -289,13 +289,13 @@ bool CamTarget_GhostHasVis(PluginGhost@ pg) {
 const array<uint> FollowCamIds = {0x12, 0x13, 0x14};
 
 uint Spectate_FollowCamId() {
-    uint n = Math::Clamp(S_SpectateFollowCam, 1, FollowCamIds.Length);
+    uint n = Math::Clamp(g_spectateFollowCam, 1, FollowCamIds.Length);
     return FollowCamIds[n - 1];
 }
 
 void Spectate_CycleFollowCam(bool backwards) {
-    uint n = Math::Clamp(S_SpectateFollowCam, 1, FollowCamIds.Length);
-    S_SpectateFollowCam = backwards ? (n == 1 ? FollowCamIds.Length : n - 1) : (n % FollowCamIds.Length) + 1;
+    uint n = Math::Clamp(g_spectateFollowCam, 1, FollowCamIds.Length);
+    g_spectateFollowCam = backwards ? (n == 1 ? FollowCamIds.Length : n - 1) : (n % FollowCamIds.Length) + 1;
 }
 
 void CamTarget_Update() {
@@ -311,16 +311,21 @@ void CamTarget_Update() {
     }
     if (!CamTarget_Ready()) CamTarget_InstallHook();
     uint id = CamId_None;
-    if (g_camWantId != CamId_None && CamTarget_GhostHasVis(Ghosts_FindByInstId(g_camWantId))) id = g_camWantId;
+    if (g_camWantId != CamId_None) {
+        auto ghost = Ghosts_FindByInstId(g_camWantId);
+        if (g_specActive && g_specInstId == g_camWantId && !g_scrubDragging && !InGameMenuOpen())
+            Spectate_HoldChallengeFinish(ghost);
+        if (CamTarget_GhostHasVis(ghost)) id = g_camWantId;
+    }
     g_camForcedId = id;
     // Follow spectate: pick the vehicle cam (the engine would always use 0x12)
-    g_camForcedCamId = (g_specActive && S_SpectateCameraType == 1) ? Spectate_FollowCamId() : 0;
+    g_camForcedCamId = (g_specActive && g_spectateCameraType == 1) ? Spectate_FollowCamId() : 0;
 #if TURBO
-    if (TurboChase_IsMode(S_TurboSpectateCam) && id != CamId_None) {
+    if (TurboChase_IsMode(g_turboSpectateCam) && id != CamId_None) {
         // Turbo still needs the ghost bound to its camera manager when using a custom pose.
         // Without this handoff the viewport can stay on the local car's last camera.
         CamTarget_ApplyTurbo(id);
-        if (!TurboChase_Update(Ghosts_FindByInstId(id), S_TurboSpectateCam == TurboGhostChaseClose)) {
+        if (!TurboChase_Update(Ghosts_FindByInstId(id), g_turboSpectateCam == TurboGhostChaseClose)) {
             TurboChase_Release();
             g_camLastErr = "ghost chase could not read the ghost pose";
         } else {
@@ -331,7 +336,7 @@ void CamTarget_Update() {
     TurboChase_Release();
     CamTarget_ApplyTurbo(id);
     // The camera kind has to be re-asserted too: leaving the spectated car re-selects the race camera.
-    if (id != CamId_None) CamTarget_SetTurboCamKind(S_TurboSpectateCam);
+    if (id != CamId_None) CamTarget_SetTurboCamKind(g_turboSpectateCam);
 #endif
 }
 
@@ -389,6 +394,39 @@ const uint64 O_Terminal_SpectateClip = 0xa8;
 const uint64 O_Nod_RefCount = 0x10;
 uint g_clipDrops = 0;
 string g_clipDropLastErr = "";
+
+#if MP4
+// Inspect the active camera source from the State tab for title-pack debugging.
+string Spectate_ChallengeCameraState() {
+    uint64 termPtr = Terminal_Ptr();
+    if (termPtr == 0) return "No terminal";
+    auto terminal = cast<CGameTerminal>(NodFromPointer(termPtr));
+    auto player = terminal is null ? null : terminal.MediaClipPlayer;
+    auto clip = player is null ? null : player.Clip;
+    uint64 slot = Dev::ReadUInt64(termPtr + O_Terminal_SpectateClip);
+    if (clip is null) return "No active terminal clip";
+    string detail = string(clip.Name)
+        + (NodPointer(clip) == slot ? " (spectator slot)" : " (outside spectator slot)");
+    auto map = CurrentMap();
+    if (map !is null && map.ClipGroupInGame !is null) {
+        auto group = map.ClipGroupInGame;
+        for (uint i = 0; i < group.Clips.Length; i++) {
+            if (group.Clips[i] !is clip) continue;
+            detail += ", in-game MediaTracker";
+            break;
+        }
+    }
+    for (uint t = 0; t < clip.Tracks.Length; t++) {
+        auto track = clip.Tracks[t];
+        if (track is null) continue;
+        for (uint b = 0; b < track.Blocks.Length; b++) {
+            auto camera = cast<CGameCtnMediaBlockCamera>(track.Blocks[b]);
+            if (camera !is null && camera.IsActive) return detail + ", " + TypeName(camera);
+        }
+    }
+    return detail;
+}
+#endif
 
 // Stop-spectate without respawn: the UI config restore only reaches the engine on a later frame, and until then
 // the picker re-assigns the clip (it did so within the same frame in testing). So wait a few frames, drop, then keep

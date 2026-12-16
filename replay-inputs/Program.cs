@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 7;
+const int vehicleSchemaVersion = 13;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -26,8 +26,10 @@ if (args.Length == 2 && args[0] == "--watch")
     string incoming = Path.Combine(storage, "incoming-replays");
     Directory.CreateDirectory(incoming);
     var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var gearMonitor = new GearReplayCapture(storage, jsonOptions, ReplayGearFingerprint);
     while (true)
     {
+        gearMonitor.Update();
         foreach (string file in Directory.EnumerateFiles(incoming, "*.Replay.Gbx", SearchOption.AllDirectories))
         {
             string uid = Path.GetFileName(Path.GetDirectoryName(file)) ?? "";
@@ -36,7 +38,8 @@ if (args.Length == 2 && args[0] == "--watch")
             if (!ValidUid(token)) continue;
             string destination = Path.Combine(storage, "leaderboard-inputs", uid, token + ".json");
             if (completed.Contains(file)) continue;
-            if (HasVehicleCache(destination, vehicleSchemaVersion))
+            bool hasGearSidecar = token.StartsWith("saved-", StringComparison.Ordinal) && File.Exists(file + ".gear.json");
+            if (HasVehicleCache(destination, vehicleSchemaVersion, hasGearSidecar))
             {
                 completed.Add(file);
                 continue;
@@ -51,7 +54,26 @@ if (args.Length == 2 && args[0] == "--watch")
                     _ => []
                 };
                 bool upgrading = File.Exists(destination);
-                WriteRuns(destination, ExtractRuns(ghosts, vehicleSchemaVersion), jsonOptions);
+                var captured = hasGearSidecar ? GearReplayCapture.Read(file, uid, jsonOptions) : null;
+                if (token.StartsWith("saved-", StringComparison.Ordinal) && gbx.Node is CGameCtnReplayRecord capturedReplay)
+                {
+                    if (captured is not null && GearReplayCapture.MatchesReplay(capturedReplay, captured.Login, captured.TimeMs))
+                    {
+                        var capturedGhost = capturedReplay.Ghosts!.Single(g => GearReplayCapture.Matches(g, captured.Login, captured.TimeMs));
+                        GearReplayCapture.Remember(storage, capturedGhost, captured, ReplayGearFingerprint, jsonOptions);
+                    }
+                    else
+                    {
+                        try { captured = GearReplayCapture.FindMatch(storage, capturedReplay, uid, ReplayGearFingerprint, jsonOptions); }
+                        catch (Exception error) when (error is not OutOfMemoryException)
+                        {
+                            captured = null;
+                            Console.Error.WriteLine($"Saved replay gear lookup: {error.Message}");
+                        }
+                    }
+                }
+                else captured = null;
+                WriteRuns(destination, ExtractRuns(ghosts, vehicleSchemaVersion, captured), jsonOptions);
                 if (upgrading) Thread.Sleep(100);
             }
             catch (Exception error)
@@ -117,7 +139,52 @@ return maps.Count > 0 ? 0 : 1;
 static bool ValidUid(string value) =>
     value.Length is > 0 and <= 64 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-static bool HasVehicleCache(string path, int schemaVersion)
+static string? ReplayGearFingerprint(CGameCtnGhost ghost, string mapUid)
+{
+    if (string.IsNullOrEmpty(ghost.GhostLogin) || ghost.PlayerModel is not { } model
+        || ghost.Inputs.IsDefaultOrEmpty || ghost.SampleData is not { } telemetry) return null;
+    int finish = (ghost.RaceTime ?? ghost.EventsDuration).TotalMilliseconds;
+    if (finish <= 0) return null;
+    var controls = ReadInputs(ghost, out _);
+    if (controls.Count == 0) return null;
+
+    using var sha = SHA256.Create();
+    using var data = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+    using var writer = new BinaryWriter(data);
+    writer.Write("slopReplay gear identity 1");
+    writer.Write(mapUid);
+    writer.Write(ghost.GhostLogin.ToUpperInvariant());
+    writer.Write(model.Id);
+    writer.Write(model.Collection.ToString());
+    writer.Write(model.Author);
+    writer.Write(finish);
+    writer.Write(controls.Count);
+    foreach (var input in controls)
+    {
+        writer.Write(input.TimeMs);
+        writer.Write(input.Steer);
+        writer.Write(input.Throttle);
+        writer.Write(input.Brake);
+    }
+    int lastSample = -1;
+    foreach (var car in telemetry.Samples.OfType<CSceneVehicleCar.Sample>())
+    {
+        int time = car.Time.TotalMilliseconds;
+        if (time <= lastSample || time > finish) continue;
+        writer.Write(time);
+        writer.Write(car.SpeedForward);
+        writer.Write(car.SpeedSideward);
+        writer.Write(car.VelocitySpeed);
+        writer.Write(car.RPM);
+        lastSample = time;
+    }
+    if (lastSample < 0) return null;
+    writer.Flush();
+    data.FlushFinalBlock();
+    return Convert.ToHexString(sha.Hash!);
+}
+
+static bool HasVehicleCache(string path, int schemaVersion, bool expectsCapture)
 {
     if (!File.Exists(path)) return false;
     try
@@ -125,6 +192,8 @@ static bool HasVehicleCache(string path, int schemaVersion)
         using var input = File.OpenRead(path);
         using var json = JsonDocument.Parse(input);
         return json.RootElement.ValueKind == JsonValueKind.Array
+            && (!expectsCapture || json.RootElement.EnumerateArray().Any(run => run.ValueKind == JsonValueKind.Object
+                && run.TryGetProperty("capturedGears", out var gears) && gears.ValueKind == JsonValueKind.Array))
             && json.RootElement.EnumerateArray().All(run => run.ValueKind == JsonValueKind.Object
                 && run.TryGetProperty("vehicle", out var vehicle) && vehicle.ValueKind == JsonValueKind.Array
                 && run.TryGetProperty("vehicleSchemaVersion", out var version)
@@ -137,17 +206,22 @@ static bool HasVehicleCache(string path, int schemaVersion)
     }
 }
 
-static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, int schemaVersion)
+static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, int schemaVersion, CapturedReplayGear? captured = null)
 {
     foreach (var ghost in ghosts)
     {
-        int raceTime = ghost.RaceTime?.TotalMilliseconds ?? 0;
-        if (ghost.Inputs.IsDefaultOrEmpty || raceTime <= 0) continue;
-        var samples = ReadInputs(ghost, out var analogSteering);
-        if (samples.Count == 0) continue;
+        bool capturedDriver = captured is not null && GearReplayCapture.Matches(ghost, captured.Login, captured.TimeMs);
+        int raceTime = capturedDriver ? captured!.TimeMs : ghost.RaceTime?.TotalMilliseconds ?? 0;
+        if (raceTime <= 0) continue;
+        var gearChanges = capturedDriver ? captured!.Changes : null;
+        if (ghost.Inputs.IsDefaultOrEmpty && gearChanges is null) continue;
+        List<(int TimeMs, float Steer)> analogSteering = [];
+        var samples = ghost.Inputs.IsDefaultOrEmpty ? [] : ReadInputs(ghost, out analogSteering);
+        if (samples.Count == 0 && gearChanges is null) continue;
         yield return new RecordedRun(ghost.GhostLogin ?? "", ghost.GhostNickname ?? "",
             raceTime, samples, analogSteering.Count > 0 ? CountSpikes(analogSteering, raceTime) : [],
-            ReadVehicleSamples(ghost, raceTime, samples), VehicleSchemaVersion: schemaVersion, SteeringNormalized: true);
+            ReadVehicleSamples(ghost, raceTime, samples), VehicleSchemaVersion: schemaVersion,
+            SteeringNormalized: true, PlayerModel: ghost.PlayerModel?.Id ?? "", CapturedGears: gearChanges);
     }
 }
 
@@ -158,8 +232,13 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
     try
     {
         if (ghost.SampleData is not { } data) return samples;
-        var ratios = ReplayGearRatios(ghost.PlayerModel, out float wheelScale);
-        List<GearEvidence>? evidence = ratios.IsEmpty ? null : [];
+        bool turboStadium = ghost.PlayerModel is { Id: "StadiumCar", Author: "Nadeo" } stadium
+            && stadium.Collection.ToString() == "Vehicles"
+            && ghost.Validate_ExeVersion?.StartsWith("TrackmaniaTurbo.", StringComparison.OrdinalIgnoreCase) == true;
+        var ratios = ReplayGearRatios(ghost.PlayerModel, turboStadium, out float wheelScale);
+        bool inferRatios = ratios.IsEmpty;
+        var evidence = new List<GearEvidence>();
+        List<float>? launchRatios = inferRatios ? [] : null;
         List<byte>? lockedBrakeGears = ghost.PlayerModel is { Id: "CanyonCar", Author: "Nadeo" } model
             && model.Collection.ToString() == "Vehicles" ? [] : null;
         int inputIndex = -1;
@@ -174,16 +253,26 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
             if (!(speed is >= 0 and <= 2000) || !(rpm is >= 0 and <= 30000)) continue;
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
             samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f, 0, 0));
-            evidence?.Add(ReadGearEvidence(car, previousCar, wheelScale));
+            evidence.Add(ReadGearEvidence(car, previousCar, wheelScale));
+            if (launchRatios is not null || lockedBrakeGears is not null)
+                while (inputIndex + 1 < inputs.Count && inputs[inputIndex + 1].TimeMs <= time) inputIndex++;
+            if (launchRatios is not null)
+            {
+                bool underPower = inputIndex >= 0 && inputs[inputIndex].Throttle >= 0.85f && inputs[inputIndex].Brake < 0.1f;
+                bool planted = car.FLOnGround && car.FROnGround && car.RLOnGround && car.RROnGround;
+                bool straight = MathF.Abs(car.SpeedSideward) * 3.6f < car.SpeedForward * 0.10f;
+                launchRatios.Add(underPower && planted && straight && car.TurboStrength <= 0f
+                    ? evidence[^1].RoadRatio : 0f);
+            }
             if (lockedBrakeGears is not null)
             {
-                while (inputIndex + 1 < inputs.Count && inputs[inputIndex + 1].TimeMs <= time) inputIndex++;
                 bool braking = inputIndex >= 0 && inputs[inputIndex].Brake > 0.5f && inputs[inputIndex].Throttle <= 0f;
                 lockedBrakeGears.Add(braking ? ReadLockedBrakeGear(car, previousCar, ratios, wheelScale) : (byte)0);
             }
             previousCar = car;
         }
-        if (evidence is not null) DecodeGearSequence(samples, evidence, ratios);
+        if (launchRatios is not null) ratios = LearnLaunchGears(samples, launchRatios);
+        if (!ratios.IsEmpty) DecodeGearSequence(samples, evidence, ratios, wheelScale <= 0f ? (byte)50 : (byte)100);
         if (lockedBrakeGears is not null) FillLockedBrakeGears(samples, lockedBrakeGears);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
@@ -193,10 +282,63 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
     return samples;
 }
 
+// Unknown models can be calibrated from the coupled sections of a standing
+// start. Anchor first gear at launch and number higher gears only when the
+// trace contains their upshift. Never extrapolate ratios beyond the trace.
+static float[] LearnLaunchGears(List<VehicleSample> samples, List<float> roadRatios)
+{
+    var learned = new List<float>(8);
+    if (samples.Count < 5 || samples[0].TimeMs > 250 || samples[0].Speed > 12f) return [];
+    int lastPlateauEnd = -1;
+    for (int start = 0; start + 2 < samples.Count && learned.Count < 8; start++)
+    {
+        if (samples[start].TimeMs > 20000) break;
+        if (learned.Count == 0 && (samples[start].Speed > 62f || samples[start].TimeMs > 2500)) break;
+        float seed = roadRatios[start];
+        if (seed <= 0f) continue;
+
+        float sum = seed;
+        int end = start + 1;
+        while (end < samples.Count && MathF.Abs(roadRatios[end] / seed - 1f) <= 0.055f
+            && samples[end].TimeMs - samples[end - 1].TimeMs <= 180
+            && samples[end].Speed >= samples[end - 1].Speed - 2f)
+            sum += roadRatios[end++];
+        if (end - start < 3 || samples[end - 1].TimeMs - samples[start].TimeMs < 150
+            || samples[end - 1].Speed - samples[start].Speed < 3f) continue;
+        float ratio = sum / (end - start);
+        if (learned.Count > 0)
+        {
+            var before = samples[lastPlateauEnd];
+            var after = samples[start];
+            // A gap can hide multiple shifts. Resuming from that point would
+            // risk giving every remaining gear the wrong number.
+            if (after.TimeMs - before.TimeMs > 700 || after.Speed < before.Speed - 2f) break;
+            if (ratio > learned[^1] * 0.92f)
+            {
+                if (MathF.Abs(ratio / learned[^1] - 1f) <= 0.06f) lastPlateauEnd = end - 1;
+                start = end - 1;
+                continue;
+            }
+            if (ratio < learned[^1] * 0.46f || after.Rpm > before.Rpm * 0.96f) break;
+        }
+        learned.Add(ratio);
+        lastPlateauEnd = end - 1;
+        start = lastPlateauEnd;
+    }
+    return learned.Count >= 2 ? learned.ToArray() : [];
+}
+
 // The ratios are engine RPM per km/h with the drivetrain coupled. Wheel scales convert
 // radians per second to equivalent km/h. Both were measured on real replay samples.
-static ReadOnlySpan<float> ReplayGearRatios(Ident? model, out float wheelScale)
+static ReadOnlySpan<float> ReplayGearRatios(Ident? model, bool turboStadium, out float wheelScale)
 {
+    if (turboStadium)
+    {
+        // The Turbo and TM2 replays share the model ID but have different
+        // gearing. These road ratios were measured against a live Turbo capture.
+        wheelScale = 0f;
+        return [120.5f, 81f, 61.8f, 48.1f, 37.1f, 30.2f, 24.2f, 18.1f];
+    }
     switch (model?.Id, model?.Collection.ToString(), model?.Author)
     {
         case ("StadiumCar", "Vehicles", "Nadeo"):
@@ -205,6 +347,39 @@ static ReadOnlySpan<float> ReplayGearRatios(Ident? model, out float wheelScale)
         case ("BayCarNew.Item.Gbx", "Canyon", "bigbang1112"):
             wheelScale = 1.455f;
             return [71.5f, 61.2f, 44.5f, 30.7f, 23.7f];
+        case ("BayCar", "Vehicles", "Nadeo"):
+        case (@"Vehicles\BayCar.Item.Gbx", "Canyon", "bigbang1112"):
+            // TMOne Bay exposes this identity. Use its measured road ratios;
+            // the Envimix item's wheel calibration belongs to a different model.
+            wheelScale = 0f;
+            return [71f, 61.1f, 44.6f, 30.6f, 23.4f];
+        case ("ValleyCar", "Vehicles", "Nadeo"):
+        case (@"Vehicles\ValleyCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [94.4f, 67.2f, 47.1f, 33.6f, 24.2f];
+        case ("LagoonCar", "Vehicles", "Nadeo"):
+        case (@"Vehicles\LagoonCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [85.8f, 61f, 45.7f, 34.7f, 26.1f, 19.7f];
+        case (@"Vehicles\DesertCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [0f, 69.5f, 48.9f, 38.2f, 30.2f];
+        case (@"Vehicles\RallyCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [116.1f, 98.2f, 72.8f, 56.6f, 45.7f];
+        case (@"Vehicles\SnowCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [0f, 86.6f, 62.7f, 46.2f, 36.4f];
+        case (@"Vehicles\IslandCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [74.4f, 38.8f, 22.2f];
+        case (@"Vehicles\CoastCar.Item.Gbx", "Canyon", "bigbang1112"):
+            // No coupled first-gear samples in the capture. Keep its ratio unknown.
+            wheelScale = 0f;
+            return [0f, 110.9f, 83.4f, 65.4f, 55.8f];
+        case (@"Vehicles\TrafficCar.Item.Gbx", "Canyon", "bigbang1112"):
+            wheelScale = 0f;
+            return [100.7f, 66.8f, 47f, 33.5f, 24.2f];
         case ("CanyonCar", "Vehicles", "Nadeo"):
         case ("CanyonVehicle.Item.Gbx", "Canyon", "bigbang1112"):
             wheelScale = 1.24f;
@@ -237,7 +412,7 @@ static GearEvidence ReadGearEvidence(CSceneVehicleCar.Sample car, CSceneVehicleC
 
 static float DrivenWheelSpeed(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale)
 {
-    if (previous is null || !previous.RLOnGround || !previous.RROnGround || previous.SpeedForward < 20f) return 0f;
+    if (wheelScale <= 0f || previous is null || !previous.RLOnGround || !previous.RROnGround || previous.SpeedForward < 20f) return 0f;
     int dt = car.Time.TotalMilliseconds - previous.Time.TotalMilliseconds;
     if (dt is < 30 or > 150 || MathF.Abs(car.RPM - previous.RPM) > 0.15f * car.RPM) return 0f;
     float left = WheelRotationDelta(car.RLWheelRotation, previous.RLWheelRotation);
@@ -321,7 +496,8 @@ static byte DetectUpshift(List<VehicleSample> samples, List<GearEvidence> eviden
     return 0;
 }
 
-static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios)
+static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> evidence, ReadOnlySpan<float> ratios,
+    byte confidenceLimit)
 {
     byte[] backtrack = new byte[samples.Count * ratios.Length];
     var path = new byte[samples.Count];
@@ -383,7 +559,7 @@ static void DecodeGearSequence(List<VehicleSample> samples, List<GearEvidence> e
                 if (g != gear) alternative = MathF.Max(alternative, evidence[i].Score(ratios[g]));
             float confidence = chosen - alternative * 0.65f;
             if (confidence >= 0.36f)
-                anchorConfidence[i] = (byte)MathF.Round(confidence * 100f);
+                anchorConfidence[i] = (byte)Math.Min(MathF.Round(confidence * 100f), confidenceLimit);
             else if (upshifts[i] == gear + 1 && gear > 0 && backtrack[i * ratios.Length + gear] == gear - 1)
                 // Confidence is low during the shift, even when later samples confirm it.
                 anchorConfidence[i] = 30;
@@ -506,6 +682,7 @@ readonly record struct GearEvidence(bool Moving, bool Airborne, float RoadRatio,
 {
     public float Score(float gearRatio)
     {
+        if (gearRatio <= 0f) return 0f;
         float roadError = MathF.Abs(RoadRatio / gearRatio - 1f);
         float wheelError = MathF.Abs(WheelRatio / gearRatio - 1f);
         float road = roadError <= 0.067f ? RoadWeight * (1f - 6f * roadError) : 0f;
@@ -517,7 +694,8 @@ record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte EstimatedGear,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte GearConfidence);
 record RecordedRun(string Login, string Nickname, int TimeMs, List<InputSample> Inputs, int[] Spikes,
-    List<VehicleSample> Vehicle, int VehicleSchemaVersion, bool SteeringNormalized);
+    List<VehicleSample> Vehicle, int VehicleSchemaVersion, bool SteeringNormalized, string PlayerModel,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GearChange[]? CapturedGears);
 
 sealed class ReplayZLib : IZLib
 {

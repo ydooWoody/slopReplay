@@ -117,19 +117,19 @@ namespace Ghosts2 {
     bool SetTurboSpectateCam(const string &in kind) {
 #if TURBO
         if (!CamTarget_SetTurboCamKind(kind)) return false;
-        S_TurboSpectateCam = kind;
+        g_turboSpectateCam = kind;
         return true;
 #else
         return false;
 #endif
     }
-    void SetFollowCam(uint cam) { S_SpectateFollowCam = Math::Clamp(cam, 1, 3); }   // Follow spectator camera: 1 far, 2 close, 3 internal
+    void SetFollowCam(uint cam) { g_spectateFollowCam = Math::Clamp(cam, 1, 3); }   // Follow spectator camera: 1 far, 2 close, 3 internal
 
     bool Remove(uint instId) {
         // Ghosts_FindByInstId, not a g_ghosts scan: the engine's own race ghosts live in their own list and
         // were silently unreachable from here (the pack's `remove` just returned false for them).
         auto pg = Ghosts_FindByInstId(instId);
-        if (pg is null) return false;
+        if (!Ghosts_CanRemove(pg)) return false;
         Ghosts_Remove(pg);
         return true;
     }
@@ -366,7 +366,7 @@ namespace Ghosts2 {
         auto kinds = CamTarget_TurboCamKinds();
         for (uint i = 0; i < kinds.Length; i++) cams.Add(Json::Value(kinds[i]));
         o["turboCams"] = cams;
-        o["turboCam"] = S_TurboSpectateCam;
+        o["turboCam"] = g_turboSpectateCam;
         o["turboSpecMobilId"] = g_specActive ? TurboGhostMobilId(g_specInstId) : 0;
 #endif
         // Why a pending restart has or has not fired yet: the difference between "the add is waiting" and

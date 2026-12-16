@@ -272,7 +272,11 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
         SetStatus("Turbo returned a ghost with a different finish time from the STM replay.", true, true);
         return;
     }
-    auto tracked = Ghosts_Add(g, path);
+    uint capturedDuration = 0;
+    if (reviewSaved && ScriptGhostTime(g) == 0)
+        capturedDuration = SavedReplay_CapturedDuration(savedToken, replayUid, string(g.Nickname));
+    if (!LoadStillWanted()) return;
+    auto tracked = Ghosts_Add(g, path, false, 0, capturedDuration);
     if (tracked !is null) {
         if (reviewSaved) {
             BindSavedReplayInputs(tracked, savedToken, replayUid);
@@ -555,6 +559,8 @@ void LoadPbInner() {
     string context;
 #if MP4
     context = g_lbVehicleContext;
+    if (context.Length == 0 && Lb_IsChallengeCampaign())
+        context = Lb_ActiveVehicleContext(Lb_ScoreContext(rules.DataFileMgr, uid));
 #endif
     auto task = sm.Map_GetRecordGhost(LocalUserId(), uid, context);
     if (task is null) {
@@ -583,6 +589,28 @@ void LoadPbInner() {
 
 CGameGhostScript@ g_saveGhost;
 string g_saveName = "";
+
+void Save_TrackedGhost(PluginGhost@ ghost, const string &in name) {
+    if (g_busy || ghost is null) return;
+    if (ghost.ghost !is null) {
+        Save_Ghost(ghost.ghost, name);
+        return;
+    }
+    auto dm = DataMgr();
+    if (dm is null || !ghost.adopted || !ghost.inRace) return;
+    CGameGhostScript@ match;
+    for (uint i = 0; i < dm.Ghosts.Length; i++) {
+        auto candidate = dm.Ghosts[i];
+        if (candidate is null || string(candidate.Nickname) != ghost.nickname || ScriptGhostTime(candidate) != ghost.raceTime) continue;
+        if (match !is null && candidate !is match) {
+            SetStatus("Multiple game ghosts match this name and time. Load the replay explicitly to save it.", true, true);
+            return;
+        }
+        @match = candidate;
+    }
+    if (match !is null) Save_Ghost(match, name);
+    else SetStatus("The game no longer has a saveable copy of this ghost.", true, true);
+}
 
 // DataFileMgr.Replay_Save(wstring Path, CGameCtnChallenge@ Map, CGameGhostScript@ Ghost).
 // Nadeo passes a bare name here, so the engine resolves it inside the Replays folder.
@@ -689,7 +717,10 @@ void AutoLoad_Update() {
     if (uid.Length == 0 || uid == g_autoLoadedFor) return;
     // Not in a race that can take ghosts at all: the legacy solo playground refuses every RaceGhost_Add, so
     // firing here would only produce a guaranteed failure on every map entry.
-    if (!Race_CanAddGhosts()) return;
+    if (!Race_RunStarted() || InGameMenuOpen()) {
+        g_autoLoadAt = 0;
+        return;
+    }
     if (g_autoLoadAt == 0) { g_autoLoadAt = Time::Now + AutoLoadDelayMs; return; }
     if (Time::Now < g_autoLoadAt) return;
     // Claim the map before starting: this must not fire twice while the load is in flight.

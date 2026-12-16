@@ -186,7 +186,6 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
 }
 
 #if MP4
-bool g_lbUseAlternateVehicleContexts = false;
 string g_lbCustomContext;
 
 void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
@@ -196,21 +195,18 @@ void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
         native = app !is null && app.CurrentCampaign !is null ? app.CurrentCampaign.ScoreContext : native;
     }
     string selected = g_lbVehicleContext;
+    if (native.EndsWith("2") && Lb_OtherVehicleContext(native).Length > 0)
+        native = native.SubStr(0, native.Length - 1);
     string label = selected.Length > 0 ? selected : native.Length > 0 ? "Auto (" + native + ")" : "Auto";
     UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
     UI::SetNextItemWidth(224);
     if (UI::BeginCombo("Vehicle leaderboard", label)) {
         if (UI::Selectable("Auto (current car)", selected.Length == 0)) Lb_SelectVehicle("");
         if (Lb_IsMultiVehicle(native) || UI::CollapsingHeader("Vehicle leaderboards")) {
-            bool nativeUnsuffixed = LbVehicles.Find(native) >= 0;
-            string suffix = nativeUnsuffixed != g_lbUseAlternateVehicleContexts ? "" : "2";
             for (uint i = 0; i < LbVehicles.Length; i++) {
-                string context = LbVehicles[i] + suffix;
-                if (UI::Selectable(LbVehicles[i], selected == context)) Lb_SelectVehicle(context);
-                AddSimpleTooltip(context);
+                string car = LbVehicles[i];
+                if (UI::Selectable(car, selected == car && g_lbResolveVehicleContext)) Lb_SelectVehicle(car, true);
             }
-            g_lbUseAlternateVehicleContexts = UI::Checkbox(
-                nativeUnsuffixed ? "Use contexts ending in 2" : "Use unsuffixed vehicle contexts", g_lbUseAlternateVehicleContexts);
         }
         UI::SetNextItemWidth(184);
         bool submitted = false;

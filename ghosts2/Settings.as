@@ -10,10 +10,19 @@ bool S_CheckForUpdates = true;
 string S_UpdateLastCheck = "0";
 
 [Setting hidden]
+string S_UpdateSource = "";
+
+[Setting hidden]
 string S_UpdateLatestVersion = "";
 
 [Setting hidden]
 string S_UpdateLatestUrl = "";
+
+[Setting hidden]
+string S_UpdateDownloadUrl = "";
+
+[Setting hidden]
+string S_UpdateDismissedVersion = "";
 
 // The version the user has already been notified about, so an update they chose not to install does not
 // pop a notification again every day.
@@ -30,7 +39,7 @@ string S_LeaderboardZone = "World";
 uint S_LeaderboardCount = 50;
 
 [Setting category="Spectate" name="Show car names" description="Keep in-game car names visible without using the game's keyboard toggle."]
-bool S_ShowCarNames = false;
+bool S_KeepCarNamesVisible = false;
 
 [Setting category="Loading" name="Show only .Replay.Gbx / .Ghost.Gbx" description="Uncheck to list every file in the folder."]
 bool S_FilterGhostFiles = true;
@@ -62,10 +71,10 @@ uint S_ScanIntervalMs = 1000;
 [Setting category="Auto re-add" name="Give up after N failed re-adds" min=1 max=20 description="Stops an add/remove fight if the ghost never shows up in RaceGhosts."]
 uint S_MaxReAddAttempts = 5;
 
-[Setting category="Time control" name="Enable pause / seek / speed" description="Writes the ghost's StartTime in the engine's race-ghost record (script modes only). Turn off if a game update moves the structure."]
+[Setting category="Scrubber" name="Enable pause / seek / speed" description="Writes the ghost's StartTime in the engine's race-ghost record (script modes only). Turn off if a game update moves the structure."]
 bool S_TimeControl = true;
 
-[Setting category="Time control" name="Scrubber step (ms)" min=10 max=5000 description="Step size of the scrubber's back/forward buttons at 1x speed; scales with playback speed (min 1 ms)."]
+[Setting category="Scrubber" name="Scrubber step (ms)" min=10 max=5000 description="Step size of the scrubber's back/forward buttons at 1x speed; scales with playback speed (min 1 ms)."]
 uint S_ScrubStepMs = 100;
 
 [Setting category="Scrubber" name="Lock all ghosts by default" description="Start with the padlock on: the scrubber drives every ghost together and keeps them in sync (toggle on the scrubber)."]
@@ -92,14 +101,14 @@ uint S_SpectateRespawnDelayMs = 1500;
 [Setting category="Spectate" name="Camera hook (classic race)" description="Hook the camera target resolver so the chase cam follows the spectated ghost in the classic campaign race too (the engine ignores SpectatorForcedTarget there)."]
 bool S_CameraHook = true;
 
-[Setting category="Spectate" name="Camera type" min=0 max=2 description="0 is Replay, 1 uses Cam 1–3, and 2 is Free. The scrubber's Cam menu names each option."]
+[Setting category="Spectate" name="Default spectator view" min=0 max=2 description="0 is Replay, 1 uses Cam 1–3, and 2 is Free. The scrubber's Cam menu names each option."]
 uint S_SpectateCameraType = 0;
 
-[Setting category="Spectate" name="Follow camera" min=1 max=3 description="Numbered camera used while following a ghost. You can also select Cam 1, Cam 2 or Cam 3 from the scrubber."]
+[Setting category="Spectate" name="Default numbered camera" min=1 max=3 description="Numbered camera used while following a ghost. You can also select Cam 1, Cam 2 or Cam 3 from the scrubber."]
 uint S_SpectateFollowCam = 1;
 
 #if TURBO
-[Setting category="Spectate" name="Spectator camera" description="Camera used while following a ghost. Use the scrubber's Cam menu to pick from the cameras available on this map."]
+[Setting category="Spectate" name="Default spectator camera" description="Camera used while following a ghost. Use the scrubber's Cam menu to pick from the cameras available on this map."]
 string S_TurboSpectateCam = "Cam 1";
 [Setting category="Spectate" name="Show experimental chase cameras"]
 bool S_ShowExperimentalChase = false;
@@ -129,6 +138,9 @@ bool S_DrivingHudRpmBar = true;
 bool S_DrivingHudSource = true;
 [Setting category="Driving HUD" name="Show steering spikes" description="Show the recorded analog steering spike rate in the HUD and replay Details."]
 bool S_DrivingHudSpikes = true;
+
+[Setting category="Driving HUD" name="Color spike rate" description="Shade the spike count from neutral through amber and red as spikes per second increase."]
+bool S_DrivingHudSpikeColors = false;
 #if MP4
 [Setting category="Driving HUD" name="Estimate spikes from ghost samples" description="TM2 fallback when recorded inputs are unavailable. Needs one second of uninterrupted playback and can miss changes."]
 bool S_ShowSteeringSpikes = false;
@@ -143,8 +155,14 @@ float S_DrivingHudY = 0.80f;
 float S_DrivingHudScale = 1.0f;
 [Setting category="Driving HUD" name="Active input" color]
 vec4 S_DrivingHudActive = vec4(1.0f, 0.2f, 0.6f, 1.0f);
-[Setting category="Driving HUD" name="Input outlines and arrows" color]
+[Setting category="Driving HUD" name="Input outlines" color]
 vec4 S_DrivingHudOutline = vec4(0.97f, 0.98f, 1.0f, 1.0f);
+[Setting category="Driving HUD" name="Pedal arrows and steering text" color]
+vec4 S_DrivingHudArrows = vec4(0.97f, 0.98f, 1.0f, 1.0f);
+[Setting category="Driving HUD" name="Inactive input fill" color]
+vec4 S_DrivingHudIdle = vec4(0.0f, 0.0f, 0.0f, 0.7f);
+[Setting category="Driving HUD" name="Input outline thickness" min=0.5 max=5]
+float S_DrivingHudOutlineWidth = 2.25f;
 [Setting category="Driving HUD" name="Telemetry background" color]
 vec4 S_DrivingHudBackground = vec4(0.035f, 0.055f, 0.086f, 0.85f);
 [Setting category="Scrubber" name="Show recorded input trace" description="Show steering direction and braking over the full run beneath the scrubber."]

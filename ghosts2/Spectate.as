@@ -5,6 +5,42 @@ bool g_specActive = false;
 uint g_specInstId = 0;
 PluginGhost@ g_specQueued;
 string g_specQueuedMap;
+uint g_spectateCameraType = 0;
+uint g_spectateFollowCam = 1;
+string g_turboSpectateCam = "Cam 1";
+uint g_lastDefaultCameraType = 0xffffffff;
+uint g_lastDefaultFollowCam = 0xffffffff;
+string g_lastDefaultTurboCam;
+
+void Spectate_SyncDefaultCameras() {
+#if TURBO
+    if (g_lastDefaultTurboCam == S_TurboSpectateCam
+        && (S_ShowExperimentalChase || !TurboChase_IsMode(g_turboSpectateCam))) return;
+    g_lastDefaultTurboCam = S_TurboSpectateCam;
+    g_turboSpectateCam = S_TurboSpectateCam.Length == 0
+        || (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)) ? "Cam 1" : S_TurboSpectateCam;
+#else
+    if (g_lastDefaultFollowCam != S_SpectateFollowCam) {
+        g_lastDefaultFollowCam = S_SpectateFollowCam;
+        g_spectateFollowCam = Math::Clamp(S_SpectateFollowCam, 1, 3);
+    }
+    if (g_lastDefaultCameraType != S_SpectateCameraType) {
+        g_lastDefaultCameraType = S_SpectateCameraType;
+        Spectate_SetCameraType(S_SpectateCameraType > 2 ? 1 : S_SpectateCameraType);
+    }
+#endif
+}
+
+#if MP4
+bool Spectate_IsChallengeTitle() {
+    auto app = App();
+    if (app is null || app.ManiaPlanetScriptAPI is null || app.ManiaPlanetScriptAPI.LoadedTitle is null) return false;
+    string title = app.ManiaPlanetScriptAPI.LoadedTitle.TitleId.ToLower();
+    return title == "challenge_campaign@bigbang1112" || title == "challenge_stadium_campaign@bigbang1112"
+        || title == "challenge@bigbang1112" || title == "challenge_stadium@bigbang1112"
+        || title == "nadeo_1up_campaign@bigbang1112" || title == "the_sparkstedition_challenge@sparkster";
+}
+#endif
 
 CTrackManiaRace@ g_namesRace;
 bool g_namesPrevious;
@@ -16,7 +52,7 @@ void GhostNames_Restore() {
 }
 
 void GhostNames_Update() {
-    auto race = S_ShowCarNames ? CurrentRace() : null;
+    auto race = S_KeepCarNamesVisible ? CurrentRace() : null;
     if (race !is g_namesRace) {
         GhostNames_Restore();
         @g_namesRace = race;
@@ -67,6 +103,20 @@ string Spectate_QueuedHint() {
 #endif
 }
 
+// Challenge Campaign drops the followed vehicle when its replay runs past the
+// finish. Hold a pose just before the finish while slopReplay owns the camera.
+bool Spectate_HoldChallengeFinish(PluginGhost@ pg) {
+#if MP4
+    if (pg is null || !pg.inRace || pg.raceTime <= 100 || pg.raceTime >= 0x7fffffff
+        || TimeCtl_GhostTime(pg) < int(pg.raceTime) || !Spectate_IsChallengeTitle()) return false;
+    if (!TimeCtl_Seek(pg, pg.raceTime - 100)) return false;
+    TimeCtl_SetPaused(pg, true);
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool Spectate_Start(uint instId) {
     if (instId == 0) return false;
     auto pg = Ghosts_FindByInstId(instId);
@@ -82,6 +132,7 @@ bool Spectate_Start(uint instId) {
     }
     auto ui = UiAll();
     if (ui is null) return false;
+    Spectate_HoldChallengeFinish(pg);
     if (!CamTarget_GhostHasVis(pg)) {
         g_status = pg !is null && TimeCtl_GhostTime(pg) >= 0
             ? "Ghost has finished: seek it back (or respawn) before spectating."
@@ -106,7 +157,12 @@ bool Spectate_Start(uint instId) {
 
 #if !TURBO
     ui.SpectatorForcedTarget = MwId(instId);
-    ui.SpectatorForceCameraType = S_SpectateCameraType;
+    ui.SpectatorForceCameraType = g_spectateCameraType;
+#if MP4
+    if (Spectate_IsChallengeTitle())
+        Spectate_ApplyChallengeCameraMode(ui, g_spectateCameraType);
+    else
+#endif
     if (S_SpectateForceSpectator) ui.ForceSpectator = true;
 #endif
     if (S_SpectateEndRoundSequence) ui.UISequence = CGamePlaygroundUIConfig::EUISequence::EndRound;
@@ -134,19 +190,42 @@ const array<uint> SpecCamTypes = {0, 1, 2};
 
 string Spectate_CameraLabel(uint t) {
     if (t == 0) return "Replay";
-    if (t == 1) return "Cam " + S_SpectateFollowCam;
+    if (t == 1) return "Cam " + g_spectateFollowCam;
     if (t == 2) return "Free";
     return "Cam " + t;
 }
 
 void Spectate_SetCameraType(uint t) {
-    S_SpectateCameraType = t;
+    g_spectateCameraType = t;
     auto ui = UiAll();
-    if (g_specActive && ui !is null) ui.SpectatorForceCameraType = t;
+    if (!g_specActive || ui is null) return;
+    ui.SpectatorForceCameraType = t;
+#if MP4
+    if (Spectate_IsChallengeTitle()) Spectate_ApplyChallengeCameraMode(ui, t);
+#endif
 }
 
+#if MP4
+void Spectate_ApplyChallengeCameraMode(CGamePlaygroundUIConfig@ ui, uint type) {
+    // The resolver hook can aim numbered chase views directly. Forcing the
+    // spectator in this mode starts the title's cinematic spectator clip,
+    // whose checkpoint cuts then take precedence over the numbered camera.
+    bool previous = ui.ForceSpectator;
+    ui.ForceSpectator = type != 1 && (S_SpectateForceSpectator || g_specPrevForceSpectator);
+    if (previous && type == 1) startnew(Spectate_DropChallengeClipLater);
+}
+
+void Spectate_DropChallengeClipLater() {
+    auto initial = UiAll();
+    for (uint i = 0; i < 3; i++) yield();
+    if (initial is null || UiAll() !is initial || !g_specActive || g_spectateCameraType != 1
+        || initial.ForceSpectator || !Spectate_IsChallengeTitle()) return;
+    Spectate_DropClip();
+}
+#endif
+
 void Spectate_CycleCameraType(bool backwards) {
-    int idx = SpecCamTypes.Find(S_SpectateCameraType);
+    int idx = SpecCamTypes.Find(g_spectateCameraType);
     if (idx < 0) idx = 0;
     else idx = (idx + (backwards ? int(SpecCamTypes.Length) - 1 : 1)) % int(SpecCamTypes.Length);
     Spectate_SetCameraType(SpecCamTypes[idx]);
@@ -171,7 +250,10 @@ void Spectate_StopEx(bool respawn, bool async = true) {
     bool wasSpectating = g_specActive;
     auto ui = UiAll();
     // Turbo never forces the spectator (no such field), so it never grows the spectator camera clip either.
-    bool wasForced = HasSpectatorForcedTarget && g_specActive && g_specSaved && S_SpectateForceSpectator;
+    bool wasForced = false;
+#if !TURBO
+    wasForced = g_specActive && g_specSaved && ui !is null && ui.ForceSpectator && !g_specPrevForceSpectator;
+#endif
     if (ui !is null && g_specSaved) {
 #if !TURBO
         ui.SpectatorForcedTarget = MwId(g_specPrevTarget);
@@ -230,15 +312,15 @@ void Spectate_Reset() {
 void Spectate_CycleTurboCam(bool backwards) {
     auto kinds = CamTarget_TurboCameraChoices();
     if (kinds.IsEmpty()) return;
-    int idx = kinds.Find(S_TurboSpectateCam);
+    int idx = kinds.Find(g_turboSpectateCam);
     if (idx < 0) idx = backwards ? int(kinds.Length) - 1 : 0;
     else idx = (idx + (backwards ? int(kinds.Length) - 1 : 1)) % int(kinds.Length);
-    S_TurboSpectateCam = kinds[idx];
-    CamTarget_SetTurboCamKind(S_TurboSpectateCam);
+    g_turboSpectateCam = kinds[idx];
+    CamTarget_SetTurboCamKind(g_turboSpectateCam);
 }
 
 string Spectate_TurboCamLabel() {
-    return S_TurboSpectateCam;
+    return g_turboSpectateCam;
 }
 #endif
 
