@@ -324,6 +324,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
         for (uint i = 0; i < task.Ghosts.Length; i++) {
             auto g = task.Ghosts[i];
             if (g is null) continue;
+            if (expectedTime > 0 && ScriptGhostTime(g) != expectedTime) continue;
             auto tracked = Ghosts_Add(g, path);
             if (tracked is null) continue;
             BindSavedReplayInputs(tracked, savedToken);
@@ -331,7 +332,8 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             added++;
         }
         if (reviewSaved || watch) Spectate_Queue(first);
-        SetStatus("Loaded " + added + "/" + task.Ghosts.Length + " ghost(s) from " + BaseName(path), true);
+        if (added == 0 && expectedTime > 0) SetStatus("Could not load an official ghost matching the record time.", true, true);
+        else SetStatus("Loaded " + added + "/" + task.Ghosts.Length + " ghost(s) from " + BaseName(path), true);
     } else {
         SetStatus("Replay_Load failed: " + string(task.ErrorDescription), true, true);
     }

@@ -31,8 +31,7 @@ void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
 #if MP4
     if (Lb_UsesVanillaReplays()) {
         DrawLeaderboardVehicles(rules);
-        UI::TextWrapped("ManiaExchange runs for this map's original Nadeo version.");
-        DrawManiaExchangeTab();
+        DrawOfficialReplayBoard();
         return;
     }
 #endif
@@ -261,7 +260,7 @@ void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
     string selected = g_lbVehicleContext;
     string stock = Lb_MapDefaultVehicle();
     bool vanilla = Lb_IsNadeoEnvimix();
-    string stockLabel = stock.Length == 0 ? "Base board" : stock + (vanilla ? " (ManiaExchange)" : " (base board)");
+    string stockLabel = stock.Length == 0 ? "Base board" : stock + (vanilla ? " (Official)" : " (base board)");
     if (native.EndsWith("2") && Lb_OtherVehicleContext(native).Length > 0)
         native = native.SubStr(0, native.Length - 1);
     string label = selected == LbDefaultVehicle ? stockLabel : selected.Length > 0 ? selected
