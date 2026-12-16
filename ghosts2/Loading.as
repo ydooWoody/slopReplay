@@ -245,16 +245,14 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             SetStatus("Turbo rejected " + BaseName(path) + ". Check that the ReplayInputs helper is running.", true, true);
             return;
         }
-        // Every ghost file under a Turbo profile's MapsGhosts/ is a ~20-byte index stub, not ghost data, and
-        // GhostRetrieve takes urls rather than file paths - so this is expected for those, and saying only
-        // "found nothing" would send someone hunting for a bug that is not there.
+        // GhostRetrieve accepts game record URLs. A cache file may contain inputs without being loadable
+        // by that API from a filesystem path.
         if (path.ToLower().EndsWith(".replay.gbx")) {
             SetStatus("Turbo could not open this local replay in the live race (" + tostring(dm.LatestResult) + ").", true, true);
             return;
         }
-        SetStatus("Turbo will not load " + BaseName(path) + " (" + tostring(dm.LatestResult) + "). Its "
-                  "MapsGhosts files are index stubs, not ghost data - use Map records, the medal buttons or "
-                  "Load my PB instead.", true, true);
+        SetStatus("Turbo could not load " + BaseName(path) + " (" + tostring(dm.LatestResult) + "). "
+                  "Use the leaderboard, the medal buttons or Watch my PB.", true, true);
         return;
     }
     uint deadline = Time::Now + (reviewSaved ? 8000 : 20000);
@@ -317,7 +315,12 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     if (task.HasSucceeded) {
         uint added = 0;
         PluginGhost@ first;
-        string savedToken = reviewSaved ? QueueSavedReplayFile(path) : "";
+        bool decodeReplay = reviewSaved;
+        if (!decodeReplay && watch && task.Ghosts.Length > 0 && path.ToLower().EndsWith(".replay.gbx")) {
+            auto header = SavedReplays_ReadHeader(path);
+            decodeReplay = header !is null && header.mapUid == g_loadForMapUid;
+        }
+        string savedToken = decodeReplay ? QueueSavedReplayFile(path) : "";
         for (uint i = 0; i < task.Ghosts.Length; i++) {
             auto g = task.Ghosts[i];
             if (g is null) continue;
@@ -565,8 +568,15 @@ void LoadPbInner(bool watch = false) {
     string context;
 #if MP4
     context = g_lbVehicleContext;
-    if (context.Length == 0 && Lb_IsChallengeCampaign())
-        context = Lb_ActiveVehicleContext(Lb_ScoreContext(rules.DataFileMgr, uid));
+    string campaign = Lb_ScoreContext(rules.DataFileMgr, uid);
+    if (Lb_IsMultiVehicle(campaign)) {
+        string active = Lb_ActiveVehicleContext(campaign);
+        bool currentBoard = g_lbMapUid == uid
+            && (context.Length > 0 || active == g_lbAutoContext);
+        if (currentBoard) context = g_lbFetchedContext;
+        else if (context == LbDefaultVehicle) context = "";
+        else if (context.Length == 0) context = active;
+    }
 #endif
     auto task = sm.Map_GetRecordGhost(LocalUserId(), uid, context);
     if (task is null) {

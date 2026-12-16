@@ -193,6 +193,7 @@ void DrawPlaybackTab() {
     }
     auto members = Lock_Members();
     bool locked = Lock_Enabled();
+    bool narrow = UI::GetContentRegionAvail().x < 480.0f;
     bool anyPlaying = false;
     for (uint i = 0; i < members.Length; i++) if (!members[i].paused) anyPlaying = true;
 
@@ -205,7 +206,7 @@ void DrawPlaybackTab() {
         for (uint i = 0; i < members.Length; i++) TimeCtl_SetPaused(members[i], anyPlaying);
     }
     AddSimpleTooltip("Pause or resume every started ghost, even with solo controls on.");
-    UI::SameLine();
+    if (!narrow) UI::SameLine();
     if (UI::Button(Icons::Undo + " Release all##allsync")) {
         for (uint i = 0; i < members.Length; i++) TimeCtl_Release(members[i]);
     }
@@ -225,10 +226,13 @@ void DrawPlaybackTab() {
         UI::TextDisabled("(no ghosts - use the Load tab)");
         return;
     }
-    if (!UI::BeginTable("g2-playback", 4, UI::TableFlags::SizingStretchProp | UI::TableFlags::RowBg)) return;
-    UI::TableSetupColumn("Controls", UI::TableColumnFlags::WidthFixed, 212);
-    UI::TableSetupColumn("Ghost");
-    UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 136);
+    float tableHeight = Math::Max(75.0f, UI::GetContentRegionAvail().y);
+    int flags = UI::TableFlags::SizingFixedFit | UI::TableFlags::RowBg | UI::TableFlags::ScrollX | UI::TableFlags::ScrollY;
+    if (!UI::BeginTable("g2-playback", 4, flags, vec2(0, tableHeight))) return;
+    UI::TableSetupScrollFreeze(1, 1);
+    UI::TableSetupColumn("Controls", UI::TableColumnFlags::WidthFixed, 226);
+    UI::TableSetupColumn("Ghost", UI::TableColumnFlags::WidthFixed, 144);
+    UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 174);
     UI::TableSetupColumn("State", UI::TableColumnFlags::WidthFixed, 60);
     UI::TableHeadersRow();
     DrawPlaybackRows(Ghosts_ViewerRows(), "pb");
@@ -260,8 +264,7 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         bool queued = g_specQueued is pg;
         bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
-        UI::BeginDisabled(pg.instId == 0 || (!queued && !canQueue
-            && (specWhy.Length > 0 || (!isSpec && !CamTarget_GhostHasVis(pg)))));
+        UI::BeginDisabled(pg.instId == 0 || (!isSpec && !queued && !canQueue && specWhy.Length > 0));
         if (UI::Button((isSpec ? "Stop" : queued ? "Cancel" : "Watch") + "##spec")) {
             if (isSpec) Spectate_Stop();
             else if (queued) @g_specQueued = null;
@@ -271,7 +274,7 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         AddSimpleTooltip(isSpec ? "Stop spectating" : queued ? "Cancel queued follow"
                          : canQueue ? "Follow automatically when the run starts"
                          : specWhy.Length > 0 ? specWhy
-                         : CamTarget_GhostHasVis(pg) ? "Spectate this ghost" : "No playback right now (seek it back or restart)");
+                         : "Watch this ghost as soon as it is ready");
         UI::SameLine();
         UI::BeginDisabled(t < 0);
         bool scrubOpen = g_scrubGhost is pg;
@@ -283,11 +286,7 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         if (UI::Button(pg.paused ? Icons::Play + "##pp" : Icons::Pause + "##pp")) Ctl_SetPaused(pg, !pg.paused);
         AddSimpleTooltip(pg.paused ? "Resume" : "Pause");
         UI::SameLine();
-        if (UI::Button(SpeedLabel(pg.speed) + "##spd", vec2(46, 0))) Ctl_SetSpeed(pg, NextSpeed(pg.speed));
-        if (UI::IsItemHovered()) {
-            AddSimpleTooltip("Playback speed (click = faster, right click = slower)");
-            if (UI::IsMouseClicked(UI::MouseButton::Right)) Ctl_SetSpeed(pg, PrevSpeed(pg.speed));
-        }
+        DrawPlaybackSpeedButton(pg, "", 46.0f);
         UI::SameLine();
         UI::BeginDisabled(!pg.Controlled());
         if (UI::Button(Icons::Undo + "##sync")) Ctl_Release(pg);
@@ -301,7 +300,10 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         if (pg.engine) { UI::SameLine(); UI::Text("\\$888engine"); }
 
         UI::TableNextColumn();
-        CellTextRight(t < 0 ? "\\$888not started" : FormatTime(uint(t)) + " \\$888/ " + FormatTime(pg.raceTime));
+        uint finish = pg.raceTime;
+        uint position = t < 0 ? 0 : uint(t);
+        if (finish > 0 && finish < 0x7fffffff) position = Math::Min(position, finish);
+        CellTextRight(t < 0 ? "\\$888not started" : FormatTime(position) + " \\$888/ " + FormatTime(finish));
 
         UI::TableNextColumn();
         string state = (isSpec ? "\\$8f8" + Icons::Eye + " " : "") + (pg.Controlled() ? "\\$8f8" + Icons::Clock + " " : "") + (locked && t >= 0 ? "\\$aaa" + Icons::Lock : "");

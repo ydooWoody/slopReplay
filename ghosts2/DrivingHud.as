@@ -1,6 +1,7 @@
 #if MP4 || TURBO
 class DrivingHudSample {
     float steer, throttle, brake;
+    float left = -1.0f, right = -1.0f;
     float speed = -1, rpm;
     uint gear;
     vec4 wheelSlip = vec4(-1, -1, -1, -1);
@@ -8,32 +9,144 @@ class DrivingHudSample {
     float gearConfidence = -1.0f;
     uint effects;
     int spikes = -1;
-    bool spikesSampled;
     bool hasInputs;
+    bool vehicleDataEnded;
     string source;
 }
 
-void DrivingHud_ShowReversePedal(DrivingHudSample@ hud, float frontSpeed) {
-    // In reverse, the vehicle state can report the brake pedal as engine throttle.
-    if (frontSpeed < -0.1f && frontSpeed > -100.0f && hud.throttle > 0.0f) {
-        hud.brake = Math::Max(hud.brake, hud.throttle);
-        hud.throttle = 0.0f;
+// Approximate upshift speeds from the replay profiles. The same road speed
+// can occur in different gears when braking, drifting or airborne.
+const array<float> HudCanyonUpshifts = {105.0f, 152.0f, 211.0f, 275.0f, 390.0f};
+const array<float> HudValleyUpshifts = {106.0f, 149.0f, 212.0f, 298.0f};
+const array<float> HudLagoonUpshifts = {117.0f, 164.0f, 219.0f, 288.0f, 383.0f};
+const array<float> HudUnknownUpshifts = {103.0f, 151.0f, 216.0f, 285.0f};
+#if TURBO
+const array<float> HudStadiumUpshifts = {90.0f, 124.0f, 161.0f, 208.0f, 256.0f, 328.0f, 430.0f};
+#else
+const array<float> HudStadiumUpshifts = {100.0f, 164.0f, 224.0f, 326.0f};
+const array<float> HudTrafficUpshifts = {99.0f, 150.0f, 213.0f, 299.0f};
+const array<float> HudBayUpshifts = {140.0f, 164.0f, 224.0f, 327.0f};
+const array<float> HudDesertUpshifts = {103.0f, 144.0f, 204.0f, 262.0f};
+const array<float> HudRallyUpshifts = {86.0f, 102.0f, 137.0f, 177.0f};
+const array<float> HudSnowUpshifts = {82.0f, 115.0f, 159.0f, 216.0f};
+const array<float> HudIslandUpshifts = {134.0f, 258.0f, 450.0f};
+const array<float> HudCoastUpshifts = {60.0f, 90.0f, 120.0f, 153.0f};
+#endif
+
+string DrivingHud_GhostModel(PluginGhost@ ghost, Json::Value@ run) {
+    if (run !is null && run.HasKey("playerModel")) {
+        string model = string(run["playerModel"]);
+        if (model.Length > 0) return model;
     }
+    if (ghost.hudVehicleModel.Length > 0 || Time::Now < ghost.hudVehicleModelRetryAt)
+        return ghost.hudVehicleModel;
+    ghost.hudVehicleModelRetryAt = Time::Now + 750;
+    try {
+        auto ctn = ghost.ctn;
+        if (ctn is null) {
+            GhostSlot slot;
+            if (TimeCtl_Resolve(ghost, slot)) @ctn = cast<CGameCtnGhost>(NodFromPointer(slot.ghostNod));
+        }
+        if (ctn !is null && ctn.ModelIdentName.Value != 0)
+            ghost.hudVehicleModel = ctn.ModelIdentName.GetName();
+    } catch {}
+    return ghost.hudVehicleModel;
+}
+
+const array<float>@ DrivingHud_GearProfile(const string &in identity) {
+    string model = BaseName(identity).ToLower();
+    if (model.EndsWith(".item.gbx")) model = model.SubStr(0, model.Length - 9);
+    if (model == "canyoncar" || model == "canyonvehicle") return HudCanyonUpshifts;
+    if (model == "stadiumcar") return HudStadiumUpshifts;
+    if (model == "valleycar" || model == "valleyvehicle") return HudValleyUpshifts;
+    if (model == "lagooncar") return HudLagoonUpshifts;
+#if TURBO
+    auto map = CurrentMap();
+    if (map is null) return null;
+    if (map.CollectionName == "Canyon") return HudCanyonUpshifts;
+    if (map.CollectionName == "Stadium") return HudStadiumUpshifts;
+    if (map.CollectionName == "Valley") return HudValleyUpshifts;
+    if (map.CollectionName == "Lagoon") return HudLagoonUpshifts;
+#else
+    if (model == "trafficcar") return HudTrafficUpshifts;
+    if (model == "baycar" || model == "baycarnew") return HudBayUpshifts;
+    if (model == "desertcar") return HudDesertUpshifts;
+    if (model == "rallycar") return HudRallyUpshifts;
+    if (model == "snowcar") return HudSnowUpshifts;
+    if (model == "islandcar") return HudIslandUpshifts;
+    if (model == "coastcar") return HudCoastUpshifts;
+#endif
+    return null;
+}
+
+void DrivingHud_FallbackGear(PluginGhost@ ghost, DrivingHudSample@ hud, Json::Value@ run, int time) {
+    bool continuous = !g_scrubDragging && ghost.hudGearTime >= 0 && time >= ghost.hudGearTime
+        && time - ghost.hudGearTime <= 250;
+    if (!(hud.speed >= 0.0f && hud.speed <= 2000.0f)) {
+        if (continuous && ghost.hudGear > 0) {
+            hud.gear = ghost.hudGear;
+            hud.gearConfidence = 0.05f;
+        }
+        return;
+    }
+    auto upshifts = DrivingHud_GearProfile(DrivingHud_GhostModel(ghost, run));
+    hud.gearConfidence = upshifts is null ? 0.0f : 0.10f;
+    if (upshifts is null) @upshifts = HudUnknownUpshifts;
+    uint gear = 1;
+    while (gear <= upshifts.Length && hud.speed >= upshifts[gear - 1]) gear++;
+    if (continuous && ghost.hudGearFromSpeed) {
+        // A few km/h of hysteresis around each threshold keeps speed noise from toggling the display.
+        uint previous = ghost.hudGear;
+        if (gear == previous + 1 && hud.speed < upshifts[gear - 2] + 6.0f) gear = previous;
+        else if (previous == gear + 1 && gear <= upshifts.Length
+            && hud.speed > upshifts[gear - 1] - 6.0f) gear = previous;
+    }
+    hud.gear = gear;
+    ghost.hudGearFromSpeed = true;
+    ghost.hudGear = gear;
+    ghost.hudGearTime = time;
+}
+
+uint DrivingHud_NearbyGear(Json::Value@ telemetry, uint index, int time, float speed) {
+    uint before = 0, after = 0;
+    int beforeAge = 351, afterAge = 351;
+    for (uint distance = 0; distance <= 4 && distance <= index; distance++) {
+        auto sample = telemetry[index - distance];
+        int age = time - int(sample["timeMs"]);
+        if (age > 350) break;
+        if (!sample.HasKey("estimatedGear") || Math::Abs(float(sample["speed"]) - speed) > 18.0f) continue;
+        uint estimate = uint(sample["estimatedGear"]);
+        if (estimate == 0 || estimate > 12) continue;
+        before = estimate;
+        beforeAge = age;
+        break;
+    }
+    for (uint distance = 1; distance <= 4 && index + distance < telemetry.Length; distance++) {
+        auto sample = telemetry[index + distance];
+        int age = int(sample["timeMs"]) - time;
+        if (age > 350) break;
+        if (!sample.HasKey("estimatedGear") || Math::Abs(float(sample["speed"]) - speed) > 18.0f) continue;
+        uint estimate = uint(sample["estimatedGear"]);
+        if (estimate == 0 || estimate > 12) continue;
+        after = estimate;
+        afterAge = age;
+        break;
+    }
+    if (before == after) return before;
+    if (beforeAge <= 160 && beforeAge <= afterAge) return before;
+    return afterAge <= 160 ? after : 0;
 }
 
 bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
 #if DEPENDENCY_VEHICLESTATE
     auto vis = VehicleState::ViewingPlayerState();
     if (vis is null) return false;
-    hud.steer = vis.InputSteer;
-    hud.throttle = vis.InputGasPedal;
-    hud.brake = vis.InputIsBraking ? 1.0f : vis.InputBrakePedal;
+    DrivingHud_ReadDevice(hud);
     hud.speed = vis.WorldVel.Length() * 3.6f;
     hud.rpm = VehicleState::GetRPM(vis);
     hud.gear = vis.CurGear;
     if (S_DrivingHudWheelSlip)
         hud.wheelSlip = vec4(vis.FLSlipCoef, vis.FRSlipCoef, vis.RLSlipCoef, vis.RRSlipCoef) * 100.0f;
-    DrivingHud_ShowReversePedal(hud, vis.FrontSpeed);
     if (S_DrivingHudEffects) {
 #if TURBO
         auto race = CurrentRace();
@@ -48,8 +161,6 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
         if (vis.TurboActive) hud.effects |= EffectTurbo;
 #endif
     }
-    hud.hasInputs = true;
-    hud.source = "Driving";
     return true;
 #else
     return false;
@@ -59,11 +170,17 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
 void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
     hud.estimatedSlip = true;
     int time = RecordedInputTime(ghost);
-    auto run = time >= 0 && uint(time) <= ghost.raceTime ? FindRecordedInputRun(ghost) : null;
+    auto run = time >= 0 ? FindRecordedInputRun(ghost) : null;
     if (run !is null) {
+        // The game clock can advance a little past the last frame after the ghost finishes.
+        time = Math::Min(time, int(run["timeMs"]));
+        int vehicleCutoff = RecordedVehicleCutoff(run);
+        hud.vehicleDataEnded = vehicleCutoff >= 0 && time - vehicleCutoff > 250;
         auto input = RecordedSampleAt(run, time);
         if (input !is null) {
             hud.steer = RecordedSteering(run, input);
+            if (input.HasKey("left")) hud.left = float(input["left"]);
+            if (input.HasKey("right")) hud.right = float(input["right"]);
             hud.throttle = float(input["throttle"]);
             hud.brake = float(input["brake"]);
             hud.hasInputs = true;
@@ -108,14 +225,18 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
                     hud.gearConfidence = Math::Clamp(confidence / 100.0f, 0.0f, 1.0f);
                 }
             }
+            if (S_DrivingHudGear && hud.gear == 0) {
+                hud.gear = DrivingHud_NearbyGear(telemetry, vehicleIndex, time, hud.speed);
+                if (hud.gear > 0) hud.gearConfidence = 0.20f;
+            }
             if (S_DrivingHudEffects && vehicle.HasKey("turbo") && bool(vehicle["turbo"]))
                 hud.effects |= EffectTurbo;
         }
     }
 #if TURBO
-    if (hud.speed < 0) hud.speed = TurboGhostSpeed(ghost);
+    if (hud.speed < 0 && !hud.vehicleDataEnded) hud.speed = TurboGhostSpeed(ghost);
 #else
-    uint64 vis = FindGhostVehicle(ghost);
+    uint64 vis = hud.vehicleDataEnded ? 0 : FindGhostVehicle(ghost);
     if (vis != 0) {
         try {
             if (hud.speed < 0) {
@@ -134,16 +255,6 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             }
 #endif
         } catch {}
-        if (!hud.hasInputs && ReadGhostInputs(vis, hud.steer, hud.throttle, hud.brake)) {
-            hud.hasInputs = true;
-            hud.source = "Ghost vehicle samples";
-            try { DrivingHud_ShowReversePedal(hud, Dev::SafeReadFloat(vis + O_GhostVis_FrontSpeed)); }
-            catch {}
-            if (S_DrivingHudSpikes && S_ShowSteeringSpikes) {
-                hud.spikes = SampleSteeringSpikes(ghost, time, hud.steer);
-                hud.spikesSampled = hud.spikes >= 0;
-            }
-        }
     }
 #endif
     if (S_DrivingHudGear && run !is null && LooksLikeGhostFile(ghost.source)
@@ -157,7 +268,15 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
             }
         }
     }
+    if (S_DrivingHudGear && hud.gear == 0 && !hud.vehicleDataEnded) {
+        DrivingHud_FallbackGear(ghost, hud, run, time);
+    } else if (S_DrivingHudGear && hud.gear > 0) {
+        ghost.hudGear = hud.gear;
+        ghost.hudGearTime = time;
+        ghost.hudGearFromSpeed = false;
+    }
     if (!hud.hasInputs) hud.source = "Ghost inputs unavailable";
+    else if (hud.vehicleDataEnded) hud.source = "Recorded inputs only";
 }
 
 const vec4 HudText(0.97f, 0.98f, 1.0f, 1.0f);
@@ -211,8 +330,10 @@ void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample
     float wingHalfHeight = height * 0.35f;
     float center = height * 0.5f;
     float steer = Math::Clamp(hud.steer, -1.0f, 1.0f);
-    DrivingHud_DrawAxis(draw, pos + vec2(wingWidth, center), -wingWidth, wingHalfHeight, Math::Max(0.0f, -steer), scale);
-    DrivingHud_DrawAxis(draw, pos + vec2(width - wingWidth, center), wingWidth, wingHalfHeight, Math::Max(0.0f, steer), scale);
+    float left = hud.left < 0.0f ? Math::Max(0.0f, -steer) : hud.left;
+    float right = hud.right < 0.0f ? Math::Max(0.0f, steer) : hud.right;
+    DrivingHud_DrawAxis(draw, pos + vec2(wingWidth, center), -wingWidth, wingHalfHeight, left, scale);
+    DrivingHud_DrawAxis(draw, pos + vec2(width - wingWidth, center), wingWidth, wingHalfHeight, right, scale);
 
     vec2 pedals = pos + vec2(wingWidth + gap, 0);
     vec2 size(pedalWidth, pedalHeight);
@@ -221,10 +342,21 @@ void DrivingHud_DrawPad(UI::DrawList@ draw, const vec2 &in pos, DrivingHudSample
 }
 
 void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source,
-    bool sourceRow, float headerHeight, float fullHeight) {
+    bool sourceRow, float headerHeight, float fullHeight, bool canDrag) {
     vec2 pos = UI::GetCursorScreenPos();
     auto draw = UI::GetWindowDrawList();
-    UI::Dummy(vec2(HudWidth, fullHeight) * scale);
+    vec2 size = vec2(HudWidth, fullHeight) * scale;
+    if (canDrag && fullHeight > 0.0f) {
+        // The interactive item owns the mouse while held, even if the pointer leaves the HUD.
+        vec4 clear(0, 0, 0, 0);
+        UI::PushStyleColor(UI::Col::Button, clear);
+        UI::PushStyleColor(UI::Col::ButtonHovered, clear);
+        UI::PushStyleColor(UI::Col::ButtonActive, clear);
+        UI::Button("##move-driving-hud", size);
+        UI::PopStyleColor(3);
+    } else {
+        UI::Dummy(size);
+    }
     if (headerHeight > 0)
         draw.AddRectFilled(vec4(pos.x, pos.y, HudWidth * scale, headerHeight * scale), S_DrivingHudBackground, 11 * scale);
     vec2 sourcePos = pos + vec2(12, 8) * scale;
@@ -247,7 +379,7 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
             color = level < 0.5f ? HudMuted + (amber - HudMuted) * (level * 2.0f)
                                  : amber + (high - amber) * ((level - 0.5f) * 2.0f);
         }
-        draw.AddText(sourcePos, color, (hud.spikesSampled ? "~" : "") + hud.spikes + " spikes/s", null, sourceFontSize);
+        draw.AddText(sourcePos, color, hud.spikes + " spikes/s", null, sourceFontSize);
     }
 
     float rowY = sourceRow ? 26 : 7;
@@ -263,7 +395,8 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         vec4 color = gearKnown ? HudText : HudMuted;
         if (gearKnown && hud.gearConfidence >= 0.0f)
             color = Math::Lerp(vec4(0.98f, 0.66f, 0.34f, 1.0f), vec4(0.56f, 0.94f, 0.83f, 1.0f), hud.gearConfidence);
-        draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
+        if (gearKnown || !hud.vehicleDataEnded)
+            draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
     }
     // Suppress idle telemetry while the speed readout rounds to zero.
@@ -299,7 +432,17 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
         DrivingHud_DrawPad(draw, pos + vec2((HudWidth - HudPadWidth) * 0.5f, fullHeight - HudPadHeight) * scale, hud, scale);
 }
 
+bool drivingHudDragging;
+bool drivingHudMoved;
+vec2 drivingHudGrabOffset;
+
 void DrawDrivingHud() {
+    bool canDrag = S_DrivingHudMouseDrag && UI::IsOverlayShown();
+    if (drivingHudDragging && (!canDrag || !UI::IsMouseDown(UI::MouseButton::Left))) {
+        drivingHudDragging = false;
+        if (drivingHudMoved) Meta::SaveSettings();
+        drivingHudMoved = false;
+    }
     auto race = CurrentRace();
     if (race is null || InGameMenuOpen() || !UI::IsGameUIVisible()) {
         if (drivingEffectFrameAt != 0) DrivingEffects_Reset();
@@ -327,7 +470,17 @@ void DrawDrivingHud() {
     float width = float(ScreenWidth()) / UI::GetScale();
     float height = float(ScreenHeight()) / UI::GetScale();
     float scale = Math::Clamp(S_DrivingHudScale, 0.6f, 1.5f);
-    int x = 8 + int(S_DrivingHudX * Math::Max(0.0f, width - HudWidth * scale - 28));
+    float maxX = Math::Max(0.0f, width - HudWidth * scale - 28);
+    float maxY = Math::Max(0.0f, height - 160 * scale - 28);
+    vec2 mouse = canDrag ? UI::GetMousePos() : vec2();
+    if (drivingHudDragging) {
+        vec2 position = mouse - drivingHudGrabOffset - vec2(8.0f, 8.0f);
+        vec2 previous(S_DrivingHudX, S_DrivingHudY);
+        if (maxX > 0.0f) S_DrivingHudX = Math::Clamp(position.x / maxX, 0.0f, 1.0f);
+        if (maxY > 0.0f) S_DrivingHudY = Math::Clamp(position.y / maxY, 0.0f, 1.0f);
+        drivingHudMoved = drivingHudMoved || previous.x != S_DrivingHudX || previous.y != S_DrivingHudY;
+    }
+    int x = 8 + int(S_DrivingHudX * maxX);
     string source = S_DrivingHudSource ? hud.source : "";
     // Reserve enabled rows when telemetry drops out for a frame, including at idle.
     bool sourceRow = S_DrivingHudSource || (S_DrivingHudSpikes && target !is null);
@@ -343,21 +496,30 @@ void DrawDrivingHud() {
     float scrubWidth = Scrubber_Width();
     float scrubLeft = (width - scrubWidth) * 0.5f;
     // Reserve the strip's space even when it auto-hides below a centered HUD.
-    if (g_scrubGhost !is null && x < scrubLeft + scrubWidth + 6.0f && x + HudWidth * scale + 22.0f > scrubLeft) {
+    if (!S_DrivingHudOverlapTimeline && g_scrubGhost !is null
+        && x < scrubLeft + scrubWidth + 6.0f && x + HudWidth * scale + 22.0f > scrubLeft) {
         bottomEdge -= ScrubberBottomMargin + Scrubber_LastHeight() + 2.0f;
     }
     float bottom = Math::Max(0.0f, bottomEdge - hudHeight - 28.0f);
-    float preferredY = S_DrivingHudY * Math::Max(0.0f, height - 160 * scale - 28);
+    float preferredY = S_DrivingHudY * maxY;
     int y = 8 + int(Math::Min(preferredY, bottom));
     UI::SetNextWindowPos(x, y, UI::Cond::Always);
     int flags = UI::WindowFlags::AlwaysAutoResize | UI::WindowFlags::NoTitleBar | UI::WindowFlags::NoResize
-        | UI::WindowFlags::NoInputs | UI::WindowFlags::NoDocking;
+        | UI::WindowFlags::NoMove | UI::WindowFlags::NoDocking;
+    if (!canDrag) flags |= UI::WindowFlags::NoInputs;
     UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
     UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
     if (UI::Begin("Driving HUD##slopReplay-hud", flags)) {
         if (effectHeight > 0.0f)
             DrivingEffects_DrawBesideHud(UI::GetCursorScreenPos(), HudWidth * scale, hudHeight, bottomEdge, effectHeight, scale);
-        DrivingHud_Draw(hud, scale, source, sourceRow, headerHeight, fullHeight);
+        DrivingHud_Draw(hud, scale, source, sourceRow, headerHeight, fullHeight, canDrag);
+        if (canDrag && fullHeight > 0.0f) {
+            if (UI::IsItemActive() && UI::IsMouseClicked(UI::MouseButton::Left)) {
+                drivingHudGrabOffset = mouse - UI::GetWindowPos();
+                drivingHudDragging = true;
+            }
+            if (!drivingHudDragging) AddSimpleTooltip("Drag to move the input HUD");
+        }
     }
     UI::End();
     UI::PopStyleColor(2);

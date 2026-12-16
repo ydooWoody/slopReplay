@@ -23,6 +23,7 @@ array<SavedReplay@> g_savedReplays;
 array<SavedReplayGroup@> g_savedVisible;
 array<SavedReplayListLine@> g_savedLines;
 string g_savedRoot;
+string g_savedAdditionalRoot;
 string g_savedMapUid;
 string g_savedFilter;
 bool g_savedScanning = false;
@@ -34,6 +35,10 @@ uint g_savedMapMatches = 0;
 string SavedReplays_Folder() {
     if (S_ReplaysFolder.Length > 0) return NormalizeDir(S_ReplaysFolder);
     return NormalizeDir(IO::FromUserGameFolder("Replays"));
+}
+
+string SavedReplays_AdditionalFolder() {
+    return NormalizeDir(S_AdditionalReplaysFolder.Trim());
 }
 
 // GBX replay header chunk 03093000 begins with an Ident (map UID, environment, author).
@@ -174,21 +179,30 @@ string SavedReplays_CarFromName(const string &in path) {
 
 void SavedReplays_Scan() {
     g_savedRoot = SavedReplays_Folder();
-    g_savedFoundFolder = IO::FolderExists(g_savedRoot);
+    g_savedAdditionalRoot = SavedReplays_AdditionalFolder();
     g_savedReplays.RemoveRange(0, g_savedReplays.Length);
     g_savedScanned = g_savedTotal = 0;
-    if (g_savedFoundFolder) {
+    g_savedFoundFolder = false;
+    string folderKey = g_savedRoot.ToLower();
+    string additionalKey = g_savedAdditionalRoot.ToLower();
+    array<string> roots;
+    if (IO::FolderExists(g_savedRoot) && (additionalKey.Length == 0 || !folderKey.StartsWith(additionalKey)))
+        roots.InsertLast(g_savedRoot);
+    if (additionalKey.Length > 0 && IO::FolderExists(g_savedAdditionalRoot)
+        && (roots.IsEmpty() || !additionalKey.StartsWith(folderKey)))
+        roots.InsertLast(g_savedAdditionalRoot);
+    g_savedFoundFolder = !roots.IsEmpty();
+    for (uint root = 0; root < roots.Length; root++) {
         try {
-            auto entries = IO::IndexFolder(g_savedRoot, true);
+            auto entries = IO::IndexFolder(roots[root], true);
             entries.SortAsc();
-            g_savedTotal = entries.Length;
-            string folderKey = g_savedRoot.ToLower();
+            g_savedTotal += entries.Length;
 #if MP4
             string mxFolder = Mx_ReplayFolder().ToLower();
 #endif
             uint sliceStarted = Time::Now;
             for (uint i = 0; i < entries.Length; i++) {
-                g_savedScanned = i;
+                g_savedScanned++;
                 if (i % 32 == 0 || Time::Now - sliceStarted >= 2) {
                     yield();
                     sliceStarted = Time::Now;
@@ -247,9 +261,10 @@ void DrawSavedReplaysTab() {
         UI::TextWrapped("Start a solo map to find saved replays for it.");
         return;
     }
-    if (g_savedRoot != SavedReplays_Folder()) SavedReplays_Refresh();
+    if (g_savedRoot != SavedReplays_Folder() || g_savedAdditionalRoot != SavedReplays_AdditionalFolder())
+        SavedReplays_Refresh();
     if (UI::Button(Icons::Refresh + " Refresh")) SavedReplays_Refresh();
-    AddSimpleTooltip(g_savedRoot);
+    AddSimpleTooltip("Scanning " + g_savedRoot + (g_savedAdditionalRoot.Length == 0 ? "" : "\nAlso scanning " + g_savedAdditionalRoot));
     UI::SameLine();
     bool filterChanged = false;
     string query = UI::InputText("Filter", g_savedFilter, filterChanged);
@@ -265,6 +280,7 @@ void DrawSavedReplaysTab() {
     }
     if (filterChanged || g_savedMapUid != mapUid) SavedReplays_Filter(mapUid);
     UI::Text(g_savedMapMatches + (g_savedMapMatches == 1 ? " replay file for this map" : " replay files for this map"));
+    AddSimpleTooltip("Add another library under Loading settings to include saves outside the main replay folder.");
 #if TURBO
     if (!IO::FileExists(IO::FromStorageFolder("turbo-saved-replays.json")))
         UI::TextWrapped("Start the bundled ReplayInputs helper to load saved ghosts in Turbo.");

@@ -26,6 +26,9 @@ string ReplayHotkeyHint(ReplayHotkey binding) {
 }
 
 UI::InputBlocking OnKeyPress(bool down, VirtualKey key) {
+#if MP4 || TURBO
+    DrivingInputs_OnKey(down, key);
+#endif
     int index = int(key) - 112;
     if (index < 0 || index >= int(replayHotkeyDown.Length)) return UI::InputBlocking::DoNothing;
     bool repeated = replayHotkeyDown[index];
@@ -45,7 +48,8 @@ UI::InputBlocking OnKeyPress(bool down, VirtualKey key) {
     if (binding == S_HotkeyFollow) {
         if (g_specActive) Spectate_Stop();
         else if (g_specQueued is ghost) @g_specQueued = null;
-        else if (!Spectate_Start(ghost.instId) && g_specQueued !is ghost) return UI::InputBlocking::DoNothing;
+        else if (ghost.instId != 0 && S_CameraHook) Spectate_Queue(ghost);
+        else return UI::InputBlocking::DoNothing;
     } else if (binding == S_HotkeyCamera) {
         if (!g_specActive) return UI::InputBlocking::DoNothing;
 #if TURBO

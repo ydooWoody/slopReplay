@@ -5,7 +5,7 @@
 bool g_lockAll = true;  // runtime state, seeded from S_ScrubLockDefault in Main()
 bool Lock_Enabled() { return g_lockAll; }
 
-bool Lock_IsMember(PluginGhost@ pg) { return pg !is null && TimeCtl_GhostTime(pg) >= 0; }
+bool Lock_IsMember(PluginGhost@ pg) { return pg !is null && Ghosts_ShowInPlayback(pg) && TimeCtl_GhostTime(pg) >= 0; }
 
 array<PluginGhost@>@ Lock_Members() {
     array<PluginGhost@> members;
@@ -84,10 +84,28 @@ void Ctl_SetPaused(PluginGhost@ pg, bool paused) {
 }
 
 void Ctl_Seek(PluginGhost@ pg, uint ms) {
+    if (pg !is null && pg is g_specQueued) {
+        g_specQueuedSeek = int(Math::Min(ms, uint(0x7fffffff)));
+        return;
+    }
+    // Seeking is a deliberate review action. Open the full range on supported
+    // solo builds even when the Details section was never opened.
+    if (pg !is null && g_specInstId == pg.instId && pg.instId != 0 && g_timelineUnlockError.Length == 0
+        && g_timelineGuard == 0 && int64(ms) > TimeCtl_SeekLimit(pg) && TimeCtl_CanUnlockTimeline())
+        TimeCtl_UnlockTimeline();
     if (!Lock_Enabled()) { TimeCtl_Seek(pg, ms); return; }
     auto members = Lock_Members();
     for (uint i = 0; i < members.Length; i++) TimeCtl_Seek(members[i], ms);
     if (!Lock_IsMember(pg)) TimeCtl_Seek(pg, ms);
+}
+
+void Ctl_CancelSeek(PluginGhost@ pg) {
+    if (pg !is null && pg is g_specQueued) g_specQueuedSeek = -1;
+    if (Lock_Enabled()) {
+        auto members = Lock_Members();
+        for (uint i = 0; i < members.Length; i++) TimeCtl_CancelSeek(members[i]);
+    }
+    TimeCtl_CancelSeek(pg);
 }
 
 void Ctl_SetSpeed(PluginGhost@ pg, float speed) {

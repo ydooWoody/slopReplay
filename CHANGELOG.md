@@ -2,6 +2,43 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.7.0
+
+- Show the current reachable time when a seek is queued. Play, pause, and cancel stay available while the game clock catches up in TM2 and Turbo.
+- Unlock the full timeline during solo ghost review on supported TM2 and Turbo builds. The unlock only changes ghost playback timing and ends when you stop spectating.
+- Read live steering and pedals from the configured keyboard or controller bindings, including independent brake and accelerator levels. Ghost review uses recorded input events when the replay provides them.
+- Move the driving HUD by dragging its display with the Openplanet overlay open. Leaderboard watch actions use eye icons with tooltips.
+- Enable or disable mouse dragging under **Driving HUD**. Drag directly on the display without a title bar.
+- Allow the driving HUD to overlap the replay timeline when desired. The default keeps them apart.
+- Disable the separate Dashboard overlay from **Debug** to avoid showing two input displays.
+- Hide game-provided medal ghosts in Ghosts and Playback by default. Open **Load → Medal ghosts** to watch one.
+- Left-click replay speed to go faster and right-click to go slower in both the scrubber and Playback tab.
+- Watch my PB uses your identified replay on the selected TM2 vehicle leaderboard when that row is available.
+- Keep the first seek queued when a just-selected ghost is still spawning and apply it after its playback record is ready.
+- Add a **Default car** board in TM2 title packs and try the base board when the map's default vehicle board is empty.
+- Keep the timeline cursor within the engine clock's range. Resume the previous playback state if the menu or overlay closes mid-drag.
+- Unlock supported solo timelines on the first seek beyond the reachable range. Show queued seeks separately and keep the scrubber in place during the drag.
+- Fill the configured TM2 leaderboard page from the native top ten and the following ranks. Fetch replay files only when requested.
+- Keep recorded inputs available after a replay's vehicle data ends. The scrubber shows the cutoff and the HUD stops showing stale vehicle readings.
+- The scrubber points TM2 players to Replay Unlimiter for future long recordings.
+- Enter an exact timestamp under **Details → Jump to time** to navigate long replays.
+- Build the recorded input trace in short batches and add scrolling to the Playback table.
+- Limit in-memory replay telemetry to three recently viewed ghosts per map. Switching back reuses the local cache.
+- Recover recorded inputs and vehicle telemetry for watched Turbo ghosts from the game's local ghost cache when the bundled ReplayInputs helper finds an exact match.
+- In Turbo, bind only the selected spectate camera and restore its previous target when you stop watching.
+- Add and remove individual ghosts from the Leaderboard tab. **Add** queues the ghost for the next restart without taking the camera or starting a new attempt. The same row shows loading, follow, and removal controls.
+- Download optional leaderboard inputs when the ghost's telemetry is first used. Fetching and browsing the leaderboard only retrieves record metadata.
+- Decode eligible TM2 replays opened from **Saved replays → Browse files → Watch**, including their recorded inputs and gear telemetry when available.
+
+## 1.6.2
+
+- Keep queued ghosts visible in the scrubber and say what needs to happen before they can be watched.
+- Try rewinding finished ghosts and offer **Restart and watch** when the game needs a fresh spawn. The ghost list, the scrubber and the Follow hotkey use the same queue.
+- Show Turbo's active camera in the scrubber, including when a track camera takes over. Watch waits for a ghost to appear in the scene before pointing the camera at it.
+- Include a second replay library in **Saved replays** through the optional **Additional saved replays folder** setting.
+- Read vehicle telemetry from unfinished replays and replays without recorded inputs. Use low-confidence estimates from speed when no decoded gear is available for a recognized car.
+- Use nearby valid gear samples through short telemetry gaps. Fall back to the ghost's car model or a generic speed estimate, and keep small speed changes from flipping the displayed gear.
+
 ## 1.6.1
 
 - Improve ghost gear estimates for Canyon and the 1UP Desert, Island, Rally, and Snow cars. The replay helper uses wheel rotation when it has a calibrated reading, including Island's fourth gear at high speed.

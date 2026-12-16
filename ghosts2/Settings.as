@@ -32,6 +32,9 @@ string S_UpdateNotifiedVersion = "";
 [Setting category="Loading" name="Replays folder" description="Optional override. Saved replays scans the game's Replays folder by default, including Replays Enhanced subfolders."]
 string S_ReplaysFolder = "";
 
+[Setting category="Loading" name="Additional saved replays folder" description="Optional folder to scan alongside the main replay folder. Only replays that match the current map are listed."]
+string S_AdditionalReplaysFolder = "";
+
 [Setting category="Leaderboard" name="Zone" description="Leaderboard zone passed to MapLeaderBoard_GetPlayerList, e.g. World or a zone path"]
 string S_LeaderboardZone = "World";
 
@@ -43,6 +46,9 @@ bool S_KeepCarNamesVisible = false;
 
 [Setting category="Loading" name="Show only .Replay.Gbx / .Ghost.Gbx" description="Uncheck to list every file in the folder."]
 bool S_FilterGhostFiles = true;
+
+[Setting category="Loading" name="List game-provided medal ghosts" description="Include built-in medal opponents in Ghosts and Playback. You can always choose a medal under Load."]
+bool S_ListNativeMedals = false;
 
 [Setting category="Loading" name="Load my PB when I enter a map" description="Ghosts++ behaviour: put your own best run on the track by itself, once per map, so you have something to race without opening this window. Skipped when your ghost is already in the race (the campaign card's PERSONAL RECORD loads it too) and in the legacy solo playground, which refuses added ghosts. It never notifies - the Ghosts tab and the status line say what happened."]
 bool S_AutoLoadPB = true;
@@ -143,12 +149,12 @@ bool S_DrivingHudSpikes = true;
 
 [Setting category="Driving HUD" name="Color spike rate" description="Shade the spike count from neutral through amber and red as spikes per second increase."]
 bool S_DrivingHudSpikeColors = false;
-#if MP4
-[Setting category="Driving HUD" name="Estimate spikes from ghost samples" description="TM2 fallback when recorded inputs are unavailable. Needs one second of uninterrupted playback and can miss changes."]
-bool S_ShowSteeringSpikes = false;
-#endif
 [Setting category="Driving HUD" name="Show effect pop-ups" description="Show active driving effects and recorded Turbo boosts beneath the input display."]
 bool S_DrivingHudEffects = false;
+[Setting category="Driving HUD" name="Drag HUD with mouse" description="With the Openplanet overlay open (F3), grab the input arrows or telemetry panel to move the HUD."]
+bool S_DrivingHudMouseDrag = true;
+[Setting category="Driving HUD" name="Allow overlap with the timeline" description="Keep the input HUD where you placed it even when the replay timeline is in the same area."]
+bool S_DrivingHudOverlapTimeline = false;
 [Setting category="Driving HUD" name="Horizontal position" min=0 max=1 description="0 is the left edge and 1 is the right edge."]
 float S_DrivingHudX = 0.08f;
 [Setting category="Driving HUD" name="Vertical position" min=0 max=1 description="0 is the top edge and 1 is the bottom edge."]

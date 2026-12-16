@@ -18,6 +18,8 @@ void Analysis_UpdateLoop() {
         return;
     }
     if (ghost.paused) return;
+    auto clock = Clock_Find(ghost.clockRec);
+    if (clock !is null && clock.pendingSeek >= 0) return;
     int now = TimeCtl_GhostTime(ghost);
     if (now >= 0 && (now < analysisLoopStart || now >= analysisLoopEnd))
         Ctl_Seek(ghost, uint(analysisLoopStart));

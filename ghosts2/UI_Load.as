@@ -29,7 +29,24 @@ void DrawLoadTab() {
 
 void DrawReplayLeaderboard(CTrackManiaRaceRules@ rules) {
     UI::BeginDisabled(rules is null || g_busy);
-    if (UI::Button(Icons::Play + " Watch my PB")) Load_PersonalBest(true);
+    if (UI::Button(Icons::Play + " Watch my PB")) {
+        bool watched = false;
+#if MP4
+        // In multi-car packs the generic personal-best task can return a
+        // different vehicle's ghost. Use the identified row of the shown board.
+        string login = GetLocalLogin();
+        if (login.Length > 0 && (g_lbVehicleContext.Length > 0
+            || Lb_ActiveVehicleContext(g_lbCampaignContext) == g_lbAutoContext)) {
+            for (uint i = 0; i < g_lbEntries.Length; i++) {
+                auto entry = g_lbEntries[i];
+                if (entry.login != login) continue;
+                watched = Lb_Load(uint(entry.rank), true);
+                break;
+            }
+        }
+#endif
+        if (!watched) Load_PersonalBest(true);
+    }
     UI::EndDisabled();
 #if MP4
     AddSimpleTooltip(g_lbVehicleContext.Length > 0 ? "Watch your PB for " + g_lbVehicleContext : "Watch your personal best ghost.");
@@ -147,14 +164,15 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     // Turbo's board is a single local table: paging controls there would only ever refetch the same rows.
     if (LbIsZoned) {
         UI::SameLine();
-        uint count = Lb_PageSizeAt(g_lbOffset);
-        UI::BeginDisabled(g_lbOffset == 0 || g_lbEntries.Length == 0);
+        UI::BeginDisabled(g_lbOffset == 0);
         if (UI::Button(Icons::ChevronLeft + "##lb-prev")) Lb_Fetch(Lb_PreviousPageOffset());
         UI::EndDisabled();
+        AddSimpleTooltip("Previous page of records");
         UI::SameLine();
-        UI::BeginDisabled(g_lbEntries.Length < count);
-        if (UI::Button(Icons::ChevronRight + "##lb-next")) Lb_Fetch(g_lbOffset + count);
+        UI::BeginDisabled(g_lbNextOffset == 0);
+        if (UI::Button(Icons::ChevronRight + "##lb-next")) Lb_Fetch(g_lbNextOffset);
         UI::EndDisabled();
+        AddSimpleTooltip("Next page of records");
     }
     UI::EndDisabled();
     UI::SameLine();
@@ -168,11 +186,14 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
     if (g_lbEntries.Length == 0) return;
     bool stale = g_lbMapUid != CurrentMapUid();
     if (stale) UI::Text("\\$fc4Fetched for another map - fetch again.");
-    if (UI::BeginTable("g2-lb", 4, UI::TableFlags::SizingFixedFit | UI::TableFlags::RowBg)) {
-        UI::TableSetupColumn("#", UI::TableColumnFlags::WidthFixed, 40);
-        UI::TableSetupColumn("Name", UI::TableColumnFlags::WidthFixed, 200);
-        UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 80);
-        UI::TableSetupColumn("", UI::TableColumnFlags::WidthFixed, 62);
+    int flags = UI::TableFlags::SizingFixedFit | UI::TableFlags::RowBg | UI::TableFlags::ScrollX | UI::TableFlags::ScrollY;
+    float tableHeight = Math::Max(88.0f, UI::GetContentRegionAvail().y);
+    if (UI::BeginTable("g2-lb", 4, flags, vec2(0, tableHeight))) {
+        UI::TableSetupScrollFreeze(0, 1);
+        UI::TableSetupColumn("#", UI::TableColumnFlags::WidthFixed, 32);
+        UI::TableSetupColumn("Name", UI::TableColumnFlags::WidthFixed, 132);
+        UI::TableSetupColumn("Time", UI::TableColumnFlags::WidthFixed, 96);
+        UI::TableSetupColumn("Actions", UI::TableColumnFlags::WidthFixed, 155);
         UI::TableHeadersRow();
         for (uint i = 0; i < g_lbEntries.Length; i++) {
             auto e = g_lbEntries[i];
@@ -182,13 +203,42 @@ void DrawLeaderboardSection(CTrackManiaRaceRules@ rules) {
             if (e.login.Length > 0) AddSimpleTooltip("Account: " + e.login);
             UI::TableNextColumn(); UI::Text(FormatTime(e.score));
             UI::TableNextColumn();
-            UI::BeginDisabled(stale || g_busy || g_lbBusy || rules is null || e.url.Length == 0);
-            if (UI::Button("Watch##lb" + i)) Lb_Load(e.rank, true);
-            UI::EndDisabled();
-            AddSimpleTooltip("Watch this ghost. Playback controls open when it starts.");
+            if (!stale) DrawLeaderboardActions(e, i, rules !is null);
         }
         UI::EndTable();
     }
+}
+
+void DrawLeaderboardActions(LbEntry@ entry, uint row, bool canLoad) {
+    string key = Lb_ReplayKey(entry);
+    if (key == g_lbLoadingKey) {
+        UI::AlignTextToFramePadding();
+        UI::TextDisabled("Loading ghost…");
+        return;
+    }
+    auto ghost = Lb_FindAdded(key);
+    bool watching = ghost !is null && g_specActive && g_specInstId == ghost.instId;
+    bool queued = ghost !is null && g_specQueued is ghost;
+    UI::PushID("lb-actions" + row);
+    UI::BeginDisabled(!canLoad || (ghost is null && (g_busy || g_lbBusy || entry.url.Length == 0)));
+    if (UI::Button((watching ? Icons::EyeSlash : queued ? Icons::Times : Icons::Eye) + "##watch")) {
+        if (watching) Spectate_Stop();
+        else if (queued) @g_specQueued = null;
+        else if (ghost !is null) Spectate_Queue(ghost);
+        else Lb_Load(entry.rank, true);
+    }
+    AddSimpleTooltip(watching ? "Stop spectating this ghost." : queued ? "Cancel follow and keep the ghost added."
+        : "Watch this ghost. Playback controls open when it starts.");
+    UI::SameLine();
+    if (ghost is null) {
+        if (UI::Button("Add")) Lb_Load(entry.rank, false, true);
+        AddSimpleTooltip("Add this ghost for your next restart without following it or restarting now.");
+    } else {
+        if (UI::Button("Remove")) Ghosts_Remove(ghost);
+        AddSimpleTooltip("Remove this ghost from the race. A ghost already driving disappears at the next restart.");
+    }
+    UI::EndDisabled();
+    UI::PopID();
 }
 
 #if MP4
@@ -203,12 +253,14 @@ void DrawLeaderboardVehicles(CTrackManiaRaceRules@ rules) {
     string selected = g_lbVehicleContext;
     if (native.EndsWith("2") && Lb_OtherVehicleContext(native).Length > 0)
         native = native.SubStr(0, native.Length - 1);
-    string label = selected.Length > 0 ? selected : native.Length > 0 ? "Auto (" + native + ")" : "Auto";
+    string label = selected == LbDefaultVehicle ? "Default car" : selected.Length > 0 ? selected
+        : native.Length > 0 ? "Auto (" + native + ")" : "Auto";
     UI::BeginDisabled(rules is null || g_lbBusy || g_busy);
     UI::SetNextItemWidth(224);
     if (UI::BeginCombo("Vehicle leaderboard", label)) {
         if (UI::Selectable("Auto (current car)", selected.Length == 0)) Lb_SelectVehicle("");
         if (Lb_IsMultiVehicle(native) || UI::CollapsingHeader("Vehicle leaderboards")) {
+            if (UI::Selectable("Default car", selected == LbDefaultVehicle)) Lb_SelectVehicle(LbDefaultVehicle);
             for (uint i = 0; i < LbVehicles.Length; i++) {
                 string car = LbVehicles[i];
                 if (UI::Selectable(car, selected == car && g_lbResolveVehicleContext)) Lb_SelectVehicle(car, true);

@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 17;
+const int vehicleSchemaVersion = 19;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -25,11 +25,37 @@ if (args.Length == 2 && args[0] == "--watch")
     if (!started) return 0;
     string incoming = Path.Combine(storage, "incoming-replays");
     Directory.CreateDirectory(incoming);
+    bool isTurbo = string.Equals(Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(storage))),
+        "OpenplanetTurbo", StringComparison.OrdinalIgnoreCase);
     var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var gearMonitor = new GearReplayCapture(storage, jsonOptions, ReplayGearFingerprint);
     while (true)
     {
         gearMonitor.Update();
+        if (isTurbo)
+        {
+            foreach (string file in Directory.EnumerateFiles(incoming, "native-*.json", SearchOption.AllDirectories))
+            {
+                string uid = Path.GetFileName(Path.GetDirectoryName(file)) ?? "";
+                string token = Path.GetFileNameWithoutExtension(file);
+                if (!ValidUid(uid) || token.Length != 39 || !ValidUid(token) || completed.Contains(file)) continue;
+                string destination = Path.Combine(storage, "leaderboard-inputs", uid, token + ".json");
+                try
+                {
+                    if (!HasVehicleCache(destination, vehicleSchemaVersion, false))
+                    {
+                        var ghost = FindTurboNativeGhost(file, jsonOptions);
+                        WriteRuns(destination, ghost is null ? [] : ExtractRuns([ghost], vehicleSchemaVersion), jsonOptions);
+                    }
+                    completed.Add(file);
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    completed.Add(file);
+                    Console.Error.WriteLine($"Turbo ghost inputs {token}: {error.Message}");
+                }
+            }
+        }
         foreach (string file in Directory.EnumerateFiles(incoming, "*.Replay.Gbx", SearchOption.AllDirectories))
         {
             string uid = Path.GetFileName(Path.GetDirectoryName(file)) ?? "";
@@ -136,6 +162,46 @@ foreach (var (uid, runs) in maps)
 Console.WriteLine($"{maps.Values.Sum(runs => runs.Count)} run(s), {maps.Count} map(s), {failures} unreadable file(s).");
 return maps.Count > 0 ? 0 : 1;
 
+static CGameCtnGhost? FindTurboNativeGhost(string requestFile, JsonSerializerOptions options)
+{
+    if (new FileInfo(requestFile).Length > 4096) return null;
+    using var input = File.OpenRead(requestFile);
+    var request = JsonSerializer.Deserialize<TurboNativeGhostRequest>(input, options);
+    if (request is null || string.IsNullOrEmpty(request.Login) || request.TimeMs <= 0 || request.EventsDurationMs <= 0)
+        return null;
+
+    string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "TrackmaniaTurbo");
+    if (!Directory.Exists(root)) return null;
+    CGameCtnGhost? match = null;
+    foreach (string profile in Directory.EnumerateDirectories(root))
+    {
+        string cache = Path.Combine(profile, "MapsGhosts");
+        if (!Directory.Exists(cache)) continue;
+        foreach (string path in Directory.EnumerateFiles(cache, "*.Ghost.Gbx"))
+        {
+            CGameCtnGhost ghost;
+            try
+            {
+                if (new FileInfo(path).Length > 32 * 1024 * 1024) continue;
+                ghost = Gbx.ParseNode<CGameCtnGhost>(path);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // Turbo can update its cache during a run, and some entries have only a file header.
+                continue;
+            }
+            if (ghost.Inputs.IsDefaultOrEmpty || ghost.RaceTime?.TotalMilliseconds != request.TimeMs
+                || ghost.EventsDuration.TotalMilliseconds != request.EventsDurationMs
+                || !string.Equals(ghost.GhostLogin, request.Login, StringComparison.Ordinal)
+                || !string.Equals(ghost.RecordingContext ?? "", request.RecordingContext ?? "", StringComparison.Ordinal))
+                continue;
+            if (match is not null) return null;
+            match = ghost;
+        }
+    }
+    return match;
+}
+
 static bool ValidUid(string value) =>
     value.Length is > 0 and <= 64 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
@@ -145,7 +211,7 @@ static string? ReplayGearFingerprint(CGameCtnGhost ghost, string mapUid)
         || ghost.Inputs.IsDefaultOrEmpty || ghost.SampleData is not { } telemetry) return null;
     int finish = (ghost.RaceTime ?? ghost.EventsDuration).TotalMilliseconds;
     if (finish <= 0) return null;
-    var controls = ReadInputs(ghost, out _);
+    var controls = ReadInputs(ghost, out _, legacyFingerprint: true);
     if (controls.Count == 0) return null;
 
     using var sha = SHA256.Create();
@@ -191,7 +257,7 @@ static bool HasVehicleCache(string path, int schemaVersion, bool expectsCapture)
     {
         using var input = File.OpenRead(path);
         using var json = JsonDocument.Parse(input);
-        return json.RootElement.ValueKind == JsonValueKind.Array
+        return json.RootElement.ValueKind == JsonValueKind.Array && json.RootElement.GetArrayLength() > 0
             && (!expectsCapture || json.RootElement.EnumerateArray().Any(run => run.ValueKind == JsonValueKind.Object
                 && run.TryGetProperty("capturedGears", out var gears) && gears.ValueKind == JsonValueKind.Array))
             && json.RootElement.EnumerateArray().All(run => run.ValueKind == JsonValueKind.Object
@@ -211,17 +277,24 @@ static IEnumerable<RecordedRun> ExtractRuns(IEnumerable<CGameCtnGhost> ghosts, i
     foreach (var ghost in ghosts)
     {
         bool capturedDriver = captured is not null && GearReplayCapture.Matches(ghost, captured.Login, captured.TimeMs);
-        int raceTime = capturedDriver ? captured!.TimeMs : ghost.RaceTime?.TotalMilliseconds ?? 0;
-        if (raceTime <= 0) continue;
+        int finishTime = capturedDriver ? captured!.TimeMs : ghost.RaceTime?.TotalMilliseconds ?? 0;
+        int duration = finishTime > 0 ? finishTime : ghost.EventsDuration.TotalMilliseconds;
+        if (finishTime <= 0 && ghost.SampleData is { } data)
+        {
+            foreach (var sample in data.Samples)
+                duration = Math.Max(duration, sample.Time.TotalMilliseconds);
+        }
+        if (duration <= 0) continue;
         var gearChanges = capturedDriver ? captured!.Changes : null;
-        if (ghost.Inputs.IsDefaultOrEmpty && gearChanges is null) continue;
         List<(int TimeMs, float Steer)> analogSteering = [];
         var samples = ghost.Inputs.IsDefaultOrEmpty ? [] : ReadInputs(ghost, out analogSteering);
-        if (samples.Count == 0 && gearChanges is null) continue;
+        var vehicle = ReadVehicleSamples(ghost, duration, samples);
+        if (samples.Count == 0 && gearChanges is null && vehicle.Count == 0) continue;
         yield return new RecordedRun(ghost.GhostLogin ?? "", ghost.GhostNickname ?? "",
-            raceTime, samples, analogSteering.Count > 0 ? CountSpikes(analogSteering, raceTime) : [],
-            ReadVehicleSamples(ghost, raceTime, samples), VehicleSchemaVersion: schemaVersion,
-            SteeringNormalized: true, PlayerModel: ghost.PlayerModel?.Id ?? "", CapturedGears: gearChanges);
+            duration, samples, analogSteering.Count > 0 ? CountSpikes(analogSteering, duration) : [],
+            vehicle, VehicleSchemaVersion: schemaVersion,
+            SteeringNormalized: true, PlayerModel: ghost.PlayerModel?.Id ?? "", CapturedGears: gearChanges,
+            Unfinished: finishTime <= 0);
     }
 }
 
@@ -274,7 +347,8 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
                 else if (launchTime >= 0 && (time - launchTime > 1300 || car.SpeedForward < -2f
                     || speed > 45f || rpm > 6500f || reading.Airborne))
                     launchTime = -1;
-                if (launchTime >= 0 && underPower && car.RLOnGround && car.RROnGround
+                bool pullingAway = underPower || (inputs.Count == 0 && previousCar is not null && speed > previousCar.VelocitySpeed + 1f);
+                if (launchTime >= 0 && pullingAway && car.RLOnGround && car.RROnGround
                     && car.SpeedForward >= 18f && car.SpeedForward >= speed * 0.9f)
                     reading = reading with { FromStandstill = true };
             }
@@ -307,12 +381,33 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
             HoldGearAfterTakeoff(samples, evidence, useFrontWheels);
         }
         if (lockedBrakeGears is not null || challengeCanyon) FillCanyonCoastGaps(samples, evidence);
+        if (inputs.Count == 0 && !ratios.IsEmpty && ratios[0] > 0)
+            FillGearGapsWithoutInputs(samples, evidence);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
     {
         Console.Error.WriteLine($"Vehicle samples unavailable: {error.Message}");
     }
     return samples;
+}
+
+static void FillGearGapsWithoutInputs(List<VehicleSample> samples, List<GearEvidence> evidence)
+{
+    int previous = -1;
+    for (int i = 0; i < samples.Count; i++)
+    {
+        var sample = samples[i];
+        if (sample.EstimatedGear == 0 && sample.Speed <= 3f && sample.Rpm is > 0 and <= 2100f && !evidence[i].Airborne)
+            samples[i] = sample with { EstimatedGear = 1, GearConfidence = 18 };
+        if (samples[i].EstimatedGear == 0) continue;
+        if (previous >= 0 && samples[previous].EstimatedGear == samples[i].EstimatedGear
+            && sample.TimeMs - samples[previous].TimeMs <= 500)
+        {
+            for (int gap = previous + 1; gap < i; gap++)
+                samples[gap] = samples[gap] with { EstimatedGear = samples[i].EstimatedGear, GearConfidence = 15 };
+        }
+        previous = i;
+    }
 }
 
 // Unknown models can be calibrated from the coupled sections of a standing
@@ -910,31 +1005,49 @@ static void WriteRuns(string path, IEnumerable<RecordedRun> runs, JsonSerializer
     }
 }
 
-static List<InputSample> ReadInputs(CGameCtnGhost ghost, out List<(int TimeMs, float Steer)> analogSteering)
+static List<InputSample> ReadInputs(CGameCtnGhost ghost, out List<(int TimeMs, float Steer)> analogSteering,
+    bool legacyFingerprint = false)
 {
     var samples = new List<InputSample>();
     analogSteering = [];
     float steer = 0, throttle = 0, brake = 0;
-    foreach (var input in ghost.GetDisplayInputs().OrderBy(input => input.Time.TotalMilliseconds))
+    float analogSteer = 0, analogGas = 0, analogBrake = 0;
+    bool leftHeld = false, rightHeld = false, gasHeld = false, brakeHeld = false;
+    // Continue to recognize sidecars hashed by older builds. The HUD uses
+    // the raw event stream and maintains the state of every input action.
+    IEnumerable<IInput> events = legacyFingerprint ? ghost.GetDisplayInputs() : ghost.Inputs;
+    foreach (var input in events.OrderBy(input => input.Time.TotalMilliseconds))
     {
         switch (input)
         {
             case Steer steering:
-                steer = -steering.NormalizedValue;
+                steer = analogSteer = -steering.NormalizedValue;
                 var analogSample = (input.Time.TotalMilliseconds, steer);
                 if (analogSteering.Count > 0 && analogSteering[^1].TimeMs == analogSample.Item1)
                     analogSteering[^1] = analogSample;
                 else analogSteering.Add(analogSample);
                 break;
-            case SteerLeft left: steer = left.Pressed ? -1 : (steer < 0 ? 0 : steer); break;
-            case SteerRight right: steer = right.Pressed ? 1 : (steer > 0 ? 0 : steer); break;
-            case AccelerateReal gas: throttle = gas.NormalizedValue; break;
-            case Accelerate gas: throttle = gas.Pressed ? 1 : 0; break;
-            case BrakeReal pedal: brake = pedal.NormalizedValue; break;
-            case Brake pedal: brake = pedal.Pressed ? 1 : 0; break;
+            case SteerLeft left:
+                leftHeld = left.Pressed;
+                steer = leftHeld ? -1 : (steer < 0 ? 0 : steer);
+                break;
+            case SteerRight right:
+                rightHeld = right.Pressed;
+                steer = rightHeld ? 1 : (steer > 0 ? 0 : steer);
+                break;
+            case AccelerateReal gas: throttle = analogGas = gas.NormalizedValue; break;
+            case Accelerate gas: throttle = (gasHeld = gas.Pressed) ? 1 : 0; break;
+            case BrakeReal pedal: brake = analogBrake = pedal.NormalizedValue; break;
+            case Brake pedal: brake = (brakeHeld = pedal.Pressed) ? 1 : 0; break;
             default: continue;
         }
-        var sample = new InputSample(input.Time.TotalMilliseconds, steer, throttle, brake);
+        float leftValue = leftHeld ? 1 : Math.Max(0, -analogSteer);
+        float rightValue = rightHeld ? 1 : Math.Max(0, analogSteer);
+        bool overlapping = leftValue > 0 && rightValue > 0;
+        int time = input.Time.TotalMilliseconds;
+        var sample = legacyFingerprint ? new InputSample(time, steer, throttle, brake)
+            : new InputSample(time, rightValue - leftValue, gasHeld ? 1 : analogGas, brakeHeld ? 1 : analogBrake,
+                overlapping ? leftValue : null, overlapping ? rightValue : null);
         if (samples.Count != 0 && samples[^1].TimeMs == sample.TimeMs) samples[^1] = sample;
         else samples.Add(sample);
     }
@@ -961,7 +1074,9 @@ static int[] CountSpikes(List<(int TimeMs, float Steer)> samples, int raceTime)
     return counts;
 }
 
-record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
+record InputSample(int TimeMs, float Steer, float Throttle, float Brake,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? Left = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? Right = null);
 readonly record struct GearEvidence(bool Moving, bool Airborne, bool ClippedTopGear, bool FromStandstill,
     float RoadRatio, float WheelRatio, float RoadWeight)
 {
@@ -979,9 +1094,12 @@ record VehicleSample(int TimeMs, float Speed, float Rpm, bool Turbo,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte EstimatedGear,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] byte GearConfidence,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? WheelSlip);
+record TurboNativeGhostRequest(string Login, int TimeMs, int EventsDurationMs, string? RecordingContext);
+
 record RecordedRun(string Login, string Nickname, int TimeMs, List<InputSample> Inputs, int[] Spikes,
     List<VehicleSample> Vehicle, int VehicleSchemaVersion, bool SteeringNormalized, string PlayerModel,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GearChange[]? CapturedGears);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GearChange[]? CapturedGears,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Unfinished);
 
 sealed class ReplayZLib : IZLib
 {

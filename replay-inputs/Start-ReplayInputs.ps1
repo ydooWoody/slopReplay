@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$output = Join-Path $PSScriptRoot 'bin/1.6.1'
+$output = Join-Path $PSScriptRoot 'bin/1.6.2-native-inputs'
 $decoder = Join-Path $output 'ReplayInputs.exe'
 if (!(Test-Path -LiteralPath $decoder)) {
     dotnet build (Join-Path $PSScriptRoot 'ReplayInputs.csproj') -c Release -o $output

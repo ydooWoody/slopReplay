@@ -66,8 +66,8 @@ const bool HasRaceGhostVisible = false;
 const bool HasSpectatorForcedTarget = false;
 
 const string ReplaysFolderHint =
-    "Turbo has no Replays folder: this is <profile>/MapsGhosts, whose files are index stubs rather than "
-    "ghost data. Use Map records, the medal buttons or Load my PB to get a ghost.";
+    "Turbo keeps its own ghost cache in <profile>/MapsGhosts. Use the leaderboard, the medal buttons "
+    "or Watch my PB to follow one in the race.";
 
 // Turbo has no replay-file writer. The only way to keep a ghost is DataMgr.StoreRecordName, which writes it
 // into this map's record table as yours - so it asks first.

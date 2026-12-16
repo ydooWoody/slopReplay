@@ -128,8 +128,9 @@ bool InGameMenuOpen() {
     auto app = App();
     if (app is null) return false;
 #if TURBO
-    // No CGamePlaygroundClientScriptAPI.IsInGameMenuDisplayed on Turbo; the menus script API has the
-    // same flag one level up.
+    // The native campaign menu may miss the ManiaPlanetScriptAPI flag.
+    if (app.Network !is null && app.Network.PlaygroundInterfaceScriptHandler !is null
+        && app.Network.PlaygroundInterfaceScriptHandler.IsInGameMenuDisplayed) return true;
     auto mp = app.ManiaPlanetScriptAPI;
     return mp !is null && mp.ActiveContext_InGameMenuDisplayed;
 #else

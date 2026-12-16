@@ -20,6 +20,7 @@ string g_lbZone = "";
 #if MP4
 const array<string> LbVehicles = {"CanyonCar", "StadiumCar", "ValleyCar", "LagoonCar", "TrafficCar",
     "DesertCar", "SnowCar", "RallyCar", "IslandCar", "BayCar", "CoastCar"};
+const string LbDefaultVehicle = "DefaultCar";
 string g_lbVehicleContext = "";
 bool g_lbResolveVehicleContext = false;
 string g_lbFetchedContext = "";
@@ -28,23 +29,19 @@ string g_lbCampaignContext = "";
 uint64 g_lbNextContextCheck = 0;
 #endif
 uint g_lbOffset = 0;
+uint g_lbNextOffset = 0;
+array<uint> g_lbPreviousOffsets;
 bool g_lbFirstRankOmitted = false;
 bool g_lbBusy = false;
 string g_lbStatus = "";
 string g_lbForMapUid = "";
 bool g_lbAutoFetched = false;
+string g_lbLoadingKey;
 
 uint Lb_PageSize() { return Math::Clamp(S_LeaderboardCount, 1, 50); }
 
-uint Lb_PageSizeAt(uint offset) {
-    // TM2's native top-ten query can return rank one when the bulk query skips it.
-    return offset == 0 && LbIsZoned ? Math::Min(Lb_PageSize(), uint(10)) : Lb_PageSize();
-}
-
 uint Lb_PreviousPageOffset() {
-    uint firstSize = Lb_PageSizeAt(0);
-    if (g_lbOffset <= firstSize) return 0;
-    return g_lbOffset - Math::Min(g_lbOffset - firstSize, Lb_PageSize());
+    return g_lbPreviousOffsets.Length == 0 ? 0 : g_lbPreviousOffsets[g_lbPreviousOffsets.Length - 1];
 }
 
 bool Lb_WantAutoFetch() {
@@ -59,6 +56,8 @@ bool Lb_WantAutoFetch() {
             g_lbFetchedContext = "";
             g_lbEntries.RemoveRange(0, g_lbEntries.Length);
             g_lbOffset = 0;
+            g_lbNextOffset = 0;
+            g_lbPreviousOffsets.RemoveRange(0, g_lbPreviousOffsets.Length);
             g_lbFirstRankOmitted = false;
             g_lbStatus = "";
             g_lbAutoFetched = false;
@@ -74,6 +73,8 @@ void Lb_OnMapChanged() {
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
     g_lbMapUid = "";
     g_lbOffset = 0;
+    g_lbNextOffset = 0;
+    g_lbPreviousOffsets.RemoveRange(0, g_lbPreviousOffsets.Length);
     g_lbFirstRankOmitted = false;
     g_lbStatus = "";
     g_lbAutoFetched = false;
@@ -214,6 +215,15 @@ bool Lb_IsMultiVehicle(const string &in context) {
     return title.Contains("envimix") || title.Contains("challenge");
 }
 
+string Lb_MapDefaultVehicle() {
+    auto map = CurrentMap();
+    if (map is null) return "";
+    string environment = map.CollectionName;
+    if (environment == "Canyon" || environment == "Stadium" || environment == "Valley" || environment == "Lagoon")
+        return environment + "Car";
+    return "";
+}
+
 string Lb_OtherVehicleContext(const string &in context) {
     if (LbVehicles.Find(context) >= 0) return context + "2";
     if (!context.EndsWith("2")) return "";
@@ -238,6 +248,8 @@ void Lb_SelectVehicle(const string &in context, bool resolveVehicleContext = fal
     g_lbEntries.RemoveRange(0, g_lbEntries.Length);
     g_lbMapUid = "";
     g_lbOffset = 0;
+    g_lbNextOffset = 0;
+    g_lbPreviousOffsets.RemoveRange(0, g_lbPreviousOffsets.Length);
     g_lbFirstRankOmitted = false;
     g_lbStatus = "";
     Lb_Fetch(0);
@@ -265,6 +277,26 @@ void Lb_FetchCoro(const string &in offsetStr) {
     g_lbForMapUid = "";
 }
 
+#if !TURBO
+void Lb_AppendPage(array<LbEntry@>@ entries, CWebServicesTaskResult_NaturalLeaderBoardInfoListScript@ task,
+    uint afterRank, uint limit) {
+    for (uint i = 0; i < task.LeaderBoardInfo.Length && entries.Length < limit; i++) {
+        auto info = task.LeaderBoardInfo[i];
+        if (info is null || info.Rank <= afterRank) continue;
+        LbEntry e;
+        e.rank = info.Rank;
+        e.login = info.Login;
+        e.name = Text::OpenplanetFormatCodes(string(info.DisplayName));
+        e.plainName = Text::StripFormatCodes(string(info.DisplayName));
+        e.score = info.Score;
+        e.fileName = string(info.FileName);
+        e.url = info.ReplayUrl;
+        entries.InsertLast(e);
+        afterRank = e.rank;
+    }
+}
+#endif
+
 void LbFetchInner(uint offset) {
 #if TURBO
     string uid = g_lbForMapUid;
@@ -291,30 +323,42 @@ void LbFetchInner(uint offset) {
         context = g_lbVehicleContext;
         if (g_lbResolveVehicleContext && activeContext.EndsWith("2")) context += "2";
     }
-    if (g_lbFetchedContext.Length > 0 && offset > 0) context = g_lbFetchedContext;
     string alternate = offset == 0 && resolveVehicle ? Lb_OtherVehicleContext(context) : "";
+    bool explicitDefault = g_lbVehicleContext == LbDefaultVehicle;
+    bool tryDefault = offset == 0 && (explicitDefault || (resolveVehicle && Lb_IsMultiVehicle(g_lbCampaignContext)
+        && (context == Lb_MapDefaultVehicle() || (alternate.Length > 0 && alternate == Lb_MapDefaultVehicle()))));
+    if (explicitDefault && offset == 0) {
+        context = "";
+        alternate = LbDefaultVehicle;
+    }
+    if (g_lbMapUid == uid && offset > 0) context = g_lbFetchedContext;
 #endif
-    uint count = Lb_PageSizeAt(offset);
-    g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + count) + " ...";
-    // The native list can start at rank 2 even for offset zero. Keep its real
-    // ranks and advance the next page past the last record we actually displayed.
-    uint fromIndex = offset > 0 && g_lbFirstRankOmitted ? offset + 1 : offset;
+    uint pageSize = Lb_PageSize();
+    // The top-ten query can return rank one when TM2's bulk query omits it.
+    uint count = offset == 0 ? Math::Min(pageSize, uint(10)) : Math::Min(pageSize + 1, uint(50));
+    g_lbStatus = "Fetching " + zone + " records " + (offset + 1) + ".." + (offset + pageSize) + " ...";
+    // Overlap one rank because the bulk query can start one row late. Append only new ranks.
+    uint fromIndex = offset == 0 ? 0 : offset - 1;
     auto task = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), fromIndex, count);
-    if (task is null) { g_lbStatus = "MapLeaderBoard_GetPlayerList returned null."; return; }
     uint deadline = Time::Now + 20000;
-    while (task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
+    while (task !is null && task.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
 #if MP4
-    // A title can serve its default vehicle under one context and the other
-    // cars under the alternate spelling. Use at most one native retry.
-    if (alternate.Length > 0 && LbFetchStillWanted() && !task.IsProcessing && !Lb_HasPlayableReplay(task)) {
-        auto alt = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, alternate, wstring(zone), 0, count);
+    // Some title packs file the original car under the base board, separately
+    // from the other vehicles. Only probe it for a matching default car.
+    array<string> fallbacks;
+    if (alternate.Length > 0 && alternate != context) fallbacks.InsertLast(alternate);
+    if (tryDefault && !explicitDefault && context.Length > 0) fallbacks.InsertLast("");
+    for (uint i = 0; i < fallbacks.Length && LbFetchStillWanted() && Time::Now < deadline
+        && (task is null || (!task.IsProcessing && !Lb_HasPlayableReplay(task))); i++) {
+        string retryContext = fallbacks[i];
+        auto alt = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, retryContext, wstring(zone), 0, count);
         if (alt !is null) {
             while (alt.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
-            if (LbFetchStillWanted() && (Lb_HasPlayableReplay(alt)
+            if (LbFetchStillWanted() && !alt.IsProcessing && (task is null || Lb_HasPlayableReplay(alt)
                 || (alt.HasSucceeded && alt.LeaderBoardInfo.Length > 0 && (!task.HasSucceeded || task.LeaderBoardInfo.Length == 0)))) {
-                rules.ScoreMgr.TaskResult_Release(task.Id);
+                if (task !is null) rules.ScoreMgr.TaskResult_Release(task.Id);
                 @task = alt;
-                context = alternate;
+                context = retryContext;
             } else {
                 if (alt.IsProcessing) alt.Cancel();
                 rules.ScoreMgr.TaskResult_Release(alt.Id);
@@ -322,6 +366,7 @@ void LbFetchInner(uint offset) {
         }
     }
 #endif
+    if (task is null) { g_lbStatus = "Leaderboard unavailable for this car."; return; }
     if (!LbFetchStillWanted() || task.IsProcessing) {
         if (task.IsProcessing) task.Cancel();
         rules.ScoreMgr.TaskResult_Release(task.Id);
@@ -329,32 +374,61 @@ void LbFetchInner(uint offset) {
         return;
     }
     if (task.HasSucceeded) {
-        g_lbEntries.RemoveRange(0, g_lbEntries.Length);
-        for (uint i = 0; i < task.LeaderBoardInfo.Length && g_lbEntries.Length < count; i++) {
-            auto info = task.LeaderBoardInfo[i];
-            if (info is null) continue;
-            LbEntry e;
-            e.rank = info.Rank;
-            e.login = info.Login;
-            e.name = Text::OpenplanetFormatCodes(string(info.DisplayName));
-            e.plainName = Text::StripFormatCodes(string(info.DisplayName));
-            e.score = info.Score;
-            e.fileName = string(info.FileName);
-            e.url = info.ReplayUrl;
-            g_lbEntries.InsertLast(e);
+        array<LbEntry@> entries;
+        Lb_AppendPage(entries, task, offset, pageSize);
+        bool firstRankOmitted = offset == 0 && entries.Length > 0 && entries[0].rank == 2;
+        bool hasMore = task.LeaderBoardInfo.Length >= count || entries.Length == pageSize
+            || (firstRankOmitted && task.LeaderBoardInfo.Length + 1 == count);
+        rules.ScoreMgr.TaskResult_Release(task.Id);
+        // A full top-ten response is one metadata request away from the configured page size.
+        if (offset == 0 && hasMore && entries.Length > 0 && entries.Length < pageSize && Time::Now < deadline) {
+            uint lastRank = entries[entries.Length - 1].rank;
+            uint remaining = pageSize - entries.Length + 1;
+            auto more = rules.ScoreMgr.MapLeaderBoard_GetPlayerList(MwId(0), uid, context, wstring(zone), lastRank - 1, remaining);
+            if (more !is null) {
+                while (more.IsProcessing && LbFetchStillWanted() && Time::Now < deadline) yield();
+                if (LbFetchStillWanted() && more.HasSucceeded) {
+                    Lb_AppendPage(entries, more, lastRank, pageSize);
+                    hasMore = more.LeaderBoardInfo.Length >= remaining || entries.Length == pageSize;
+                }
+                if (more.IsProcessing) more.Cancel();
+                rules.ScoreMgr.TaskResult_Release(more.Id);
+            }
         }
+        if (!LbFetchStillWanted()) return;
+        if (entries.Length == 0 && offset > g_lbOffset) {
+            g_lbNextOffset = 0;
+            g_lbStatus = "No more " + zone + " records.";
+            return;
+        }
+        if (offset == 0) g_lbPreviousOffsets.RemoveRange(0, g_lbPreviousOffsets.Length);
+        else if (offset > g_lbOffset) g_lbPreviousOffsets.InsertLast(g_lbOffset);
+        else if (offset < g_lbOffset && g_lbPreviousOffsets.Length > 0)
+            g_lbPreviousOffsets.RemoveLast();
+        g_lbEntries = entries;
+        g_lbNextOffset = hasMore && entries.Length > 0 ? entries[entries.Length - 1].rank : 0;
         g_lbMapUid = uid;
         g_lbZone = zone;
         g_lbOffset = offset;
         if (offset == 0) g_lbFirstRankOmitted = g_lbEntries.Length > 0 && g_lbEntries[0].rank == 2;
 #if MP4
-        if (offset == 0 && (context == activeContext || (resolveVehicle && context == Lb_OtherVehicleContext(activeContext))))
+        string activeAlternate = Lb_OtherVehicleContext(activeContext);
+        string defaultVehicle = Lb_MapDefaultVehicle();
+        if (offset == 0 && (context == activeContext
+            || (resolveVehicle && context.Length > 0 && context == activeAlternate)
+            || (context.Length == 0 && defaultVehicle.Length > 0
+                && (defaultVehicle == activeContext || defaultVehicle == activeAlternate))))
             Lb_UseRecordsPanelNames(zone);
         g_lbFetchedContext = context;
 #endif
         g_lbStatus = "" + g_lbEntries.Length + " " + zone + " record(s)";
         if (g_lbEntries.Length > 0) g_lbStatus += " from #" + g_lbEntries[0].rank;
         if (context.Length > 0) g_lbStatus += " · " + context;
+#if MP4
+        else if (g_lbVehicleContext == LbDefaultVehicle || Lb_IsMultiVehicle(g_lbCampaignContext))
+            g_lbStatus += " · Default car";
+#endif
+        return;
     } else {
         g_lbStatus = "Leaderboard request failed: " + string(task.ErrorDescription);
         warn("slopReplay++: " + g_lbStatus);
@@ -418,30 +492,58 @@ LbEntry@ Lb_FindByRank(uint rank) {
     return null;
 }
 
+string Lb_ReplayKey(LbEntry@ entry) {
+    string identity = entry.login.Length > 0 ? entry.login + "|" + entry.score : entry.url;
+#if MP4
+    if (entry.login.Length > 0) identity = g_lbFetchedContext + "|" + identity;
+#endif
+    return g_lbMapUid + "|" + identity;
+}
+
+PluginGhost@ Lb_FindAdded(const string &in key) {
+    for (uint i = 0; i < g_ghosts.Length; i++) {
+        auto ghost = g_ghosts[i];
+        if (ghost.leaderboardKey == key && Ghosts_CanRemove(ghost)) return ghost;
+    }
+    return null;
+}
+
 // Download the entry's ghost and add it to the race.
-bool Lb_Load(uint rank, bool watch = false) {
+bool Lb_Load(uint rank, bool watch = false, bool stageOnly = false) {
     if (g_busy || g_lbBusy || g_lbMapUid != CurrentMapUid()) return false;
     auto e = Lb_FindByRank(rank);
     if (e is null || e.url.Length == 0) return false;
+    string key = Lb_ReplayKey(e);
+    auto ghost = Lb_FindAdded(key);
+    if (ghost !is null) {
+        if (watch) Spectate_Queue(ghost);
+        return true;
+    }
+    g_lbLoadingKey = key;
     LoadBegin();
-    startnew(CoroutineFuncUserdataString(Lb_LoadCoro), (watch ? "1" : "0") + rank);
+    startnew(CoroutineFuncUserdataString(Lb_LoadCoro), (watch ? "1" : stageOnly ? "2" : "0") + rank);
     return true;
 }
 
 void Lb_LoadCoro(const string &in rankStr) {
-    try { LbLoadInner(Text::ParseUInt(rankStr.SubStr(1)), rankStr.StartsWith("1")); }
+    try { LbLoadInner(Text::ParseUInt(rankStr.SubStr(1)), rankStr.StartsWith("1"), rankStr.StartsWith("2")); }
     catch { SetStatus("Could not open the leaderboard ghost.", true, true); }
+    g_lbLoadingKey = "";
     LoadEnd();
 }
 
-void LbLoadInner(uint rank, bool watch) {
-#if TURBO
+void LbLoadInner(uint rank, bool watch, bool stageOnly) {
+    if (!LoadStillWanted()) return;
     auto e = Lb_FindByRank(rank);
     if (e is null) { SetStatus("Leaderboard entry #" + rank + " is not in the fetched list.", true, true); return; }
+    string key = g_lbLoadingKey;
+    string label = "#" + e.rank + " " + (e.plainName.Length > 0 ? e.plainName : e.login);
+    string source = "LB " + label;
+    PluginGhost@ added;
+#if TURBO
     auto dm = DataMgr();
     if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
     if (e.url.Length == 0) { SetStatus("That record has no ghost url.", true, true); return; }
-    string label = "#" + e.rank + " " + (e.plainName.Length > 0 ? e.plainName : e.login);
     SetStatus("Fetching ghost " + label + " ...");
     auto g = dm.GhostRetrieve(e.url);
     if (g is null) { SetStatus("GhostRetrieve returned nothing for " + label + " (" + tostring(dm.LatestResult) + ").", true, true); return; }
@@ -449,42 +551,45 @@ void LbLoadInner(uint rank, bool watch) {
     while (g.DataState == CGameGhostScript::EDataState::InProgress && Time::Now < deadline && LoadStillWanted()) yield();
     if (!LoadStillWanted()) { g_lbStatus = "Abandoned: you left the map."; return; }
     if (g.DataState != CGameGhostScript::EDataState::Ready) { SetStatus("Ghost " + label + " came back " + tostring(g.DataState) + ".", true, true); return; }
-    auto added = Ghosts_Add(g, "LB " + label);
-    if (added !is null) {
-        SetStatus("Added leaderboard ghost " + label + " (" + FormatTime(e.score) + ").", true);
-        FetchLeaderboardRecordedInputs(added, e.url, e.login);
-        if (watch) Spectate_Queue(added);
-    }
-    else SetStatus("Could not add the ghost " + label + AddRejectedWhy(), true, true);
+    @added = Ghosts_Add(g, source, false, 0, 0, !stageOnly);
 #else
-    auto e = Lb_FindByRank(rank);
-    if (e is null) { SetStatus("Leaderboard entry #" + rank + " is not in the fetched list.", true, true); return; }
     auto rules = CurrentRules();
     if (rules is null || rules.DataFileMgr is null) { SetStatus("No DataFileMgr (solo-only surface).", true, true); return; }
-    string label = "#" + e.rank + " " + (e.plainName.Length > 0 ? e.plainName : e.login);
+    auto dfm = rules.DataFileMgr;
     SetStatus("Downloading ghost " + label + " ...");
-    auto task = rules.DataFileMgr.Ghost_Download(wstring(e.fileName), e.url);
+    auto task = dfm.Ghost_Download(wstring(e.fileName), e.url);
     if (task is null) { SetStatus("Ghost_Download returned null for " + label, true, true); return; }
-    while (task.IsProcessing && LoadStillWanted()) yield();
-    if (!LoadStillWanted()) { g_lbStatus = "Abandoned: you left the map."; return; }
-    PluginGhost@ added;
+    uint64 deadline = Time::Now + 20000;
+    while (task.IsProcessing && LoadStillWanted() && Time::Now < deadline) yield();
+    if (!LoadStillWanted() || task.IsProcessing) {
+        if (task.IsProcessing) task.Cancel();
+        dfm.TaskResult_Release(task.Id);
+        SetStatus(LoadStillWanted() ? "The ghost download timed out. Try this record again." : "Ghost download cancelled after leaving the map.", true);
+        return;
+    }
     if (task.HasSucceeded && task.Ghost !is null) {
-        string source = "LB " + label;
 #if MP4
         if (g_lbFetchedContext.Length > 0) source += " (" + g_lbFetchedContext + ")";
 #endif
-        @added = Ghosts_Add(task.Ghost, source);
-        if (added !is null) SetStatus("Added leaderboard ghost " + label + " (" + FormatTime(e.score) + ").", true);
-        else SetStatus("RaceGhost_Add rejected the ghost " + label + AddRejectedWhy(), true, true);
-    } else if (task.HasSucceeded) {
-        SetStatus("Ghost_Download returned no ghost for " + label, true, true);
+        @added = Ghosts_Add(task.Ghost, source, false, 0, 0, !stageOnly);
+        dfm.TaskResult_Release(task.Id);
     } else {
-        SetStatus("Ghost_Download failed for " + label + ": " + string(task.ErrorDescription), true, true);
+        string reason = task.HasSucceeded ? "The server returned no ghost." : string(task.ErrorDescription);
+        dfm.TaskResult_Release(task.Id);
+        SetStatus("Could not load " + label + ". " + reason, true, true);
+        return;
     }
-    rules.DataFileMgr.TaskResult_Release(task.Id);
-    FetchLeaderboardRecordedInputs(added, e.url, e.login);
-    if (watch) Spectate_Queue(added);
 #endif
+    if (added is null) {
+        SetStatus("Could not add the ghost " + label + AddRejectedWhy(), true, true);
+        return;
+    }
+    added.leaderboardKey = key;
+    added.recordedLeaderboardLogin = e.login;
+    added.leaderboardInputUrl = e.url;
+    SetStatus("Added " + label + " (" + FormatTime(e.score) + ")."
+        + (stageOnly ? " It will start on your next restart." : ""), true);
+    if (watch) Spectate_Queue(added);
 }
 
 Json::Value@ Lb_ToJson() {

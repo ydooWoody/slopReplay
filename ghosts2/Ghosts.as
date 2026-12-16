@@ -1,12 +1,25 @@
 // Retained ghost state: what slopReplay++ put into the race, and putting it back when the mode wipes it.
 
 class PluginGhost {
+    string leaderboardKey;
+    string leaderboardInputUrl;
     string recordedLeaderboardPath;
     string recordedLeaderboardLogin;
     Json::Value@ recordedLeaderboardRuns;
     uint64 recordedLeaderboardNextCheck;
     Json::Value@ recordedRecoveredRun;
     uint64 recordedRecoveryNextCheck;
+    uint64 recordedCacheAccess;
+#if TURBO
+    uint64 recordedNativeRetryAt;
+#endif
+#if MP4 || TURBO
+    string hudVehicleModel;
+    uint hudVehicleModelRetryAt;
+    int hudGearTime = -1;
+    uint hudGear;
+    bool hudGearFromSpeed;
+#endif
 #if MP4
     bool gearTelemetryHasShifted;
 #endif
@@ -40,6 +53,7 @@ class PluginGhost {
 
     // engine ghosts (CTrackManiaRace.RaceGhosts, classic race): no CGameGhostScript, identified by nod address
     bool engine = false;
+    bool nativeMedal = false;
     CGameCtnGhost@ ctn;
     uint64 ctnPtr = 0;
 
@@ -65,6 +79,7 @@ class PluginGhost {
         raceTime = g is null ? 0 : g.RaceTime;
         key = GhostKey(nickname, raceTime);
         inRace = true;
+        nativeMedal = Ghosts_IsNativeMedal(g, true);
     }
 
     PluginGhost(CGameCtnGhost@ g, uint id, const string &in src) {
@@ -77,6 +92,7 @@ class PluginGhost {
         raceTime = g is null ? 0 : g.RaceTime;
         key = GhostKey(nickname, raceTime);
         inRace = true;
+        nativeMedal = Ghosts_IsNativeMedal(g);
     }
 
     MwId InstMwId() { return MwId(instId); }
@@ -86,6 +102,40 @@ class PluginGhost {
 
 // Engine ghosts currently in CTrackManiaRace.RaceGhosts, one PluginGhost per nod (state survives rescans).
 array<PluginGhost@> g_engineGhosts;
+
+bool Ghosts_IsNativeMedal(CGameCtnGhost@ ghost, bool engineEntry = false) {
+#if MP4 || TURBO
+    if (ghost is null) return false;
+    auto race = cast<CTrackManiaRace1PGhosts>(CurrentRace());
+    if (race !is null) {
+        for (uint i = 0; i < race.MedalGhosts.Length; i++) {
+            if (race.MedalGhosts[i] is ghost) return true;
+        }
+    }
+#if TURBO
+    // Campaign's queued engine medals can have their own login and can
+    // differ from the objective time reported by the map.
+    if (engineEntry) {
+        string name = Text::StripFormatCodes(string(ghost.GhostNickname)).Trim().ToLower();
+        if (name == "bronze medal" || name == "silver medal" || name == "gold medal") return true;
+    }
+#endif
+    // Script-mode medals need not appear in the native medal array.
+    if (string(ghost.GhostLogin).Length > 0) return false;
+    auto map = CurrentMap();
+    if (map is null) return false;
+    uint time = ghost.RaceTime;
+    return time > 0 && (time == map.TMObjective_BronzeTime || time == map.TMObjective_SilverTime
+        || time == map.TMObjective_GoldTime || time == map.TMObjective_AuthorTime);
+#else
+    return false;
+#endif
+}
+
+bool Ghosts_ShowInPlayback(PluginGhost@ ghost) {
+    return !ghost.nativeMedal || S_ListNativeMedals
+        || (g_specActive && ghost.instId != 0 && ghost.instId == g_specInstId);
+}
 
 void Ghosts_SyncEngine() {
     auto race = CurrentRace();
@@ -174,7 +224,7 @@ bool Ghosts_ReadRaceEntries(CTrackManiaRace@ race, uint16 listOff, uint16 countO
             continue;
         }
         g_ghosts.InsertLast(pg);
-        Scrubber_AutoOpen(pg);
+        if (Ghosts_ShowInPlayback(pg)) Scrubber_AutoOpen(pg);
         trace("slopReplay++: tracking title ghost " + pg.DisplayName() + " (" + FormatTime(pg.raceTime) + ")");
     }
     return true;
@@ -222,6 +272,7 @@ int Ghosts_ViewerPriority(PluginGhost@ ghost) {
 void Ghosts_AddViewerRows(array<PluginGhost@>@ rows, array<PluginGhost@>@ source) {
     for (uint i = 0; i < source.Length; i++) {
         auto ghost = source[i];
+        if (!Ghosts_ShowInPlayback(ghost)) continue;
         bool matched = false;
         for (uint j = 0; j < rows.Length; j++) {
             if (!Ghosts_SameReplay(ghost, rows[j])) continue;
@@ -245,7 +296,7 @@ uint g_lastScan = 0;
 
 // Adds `g` to the race and starts tracking it. Returns null if the add failed.
 PluginGhost@ Ghosts_Add(CGameGhostScript@ g, const string &in source, bool displayAsPlayerBest = false, uint offsetMs = 0,
-    uint capturedDuration = 0) {
+    uint capturedDuration = 0, bool autoRestart = true) {
     if (g is null) return null;
     auto pg = PluginGhost(g, source);
     if (pg.raceTime == 0 && capturedDuration > 0) {
@@ -268,7 +319,7 @@ PluginGhost@ Ghosts_Add(CGameGhostScript@ g, const string &in source, bool displ
     }
     g_ghosts.InsertLast(pg);
     pg.inRace = true;
-    Ghosts_RequestSpawnForAdd();
+    if (autoRestart) Ghosts_RequestSpawnForAdd();
     g_trackedMapUid = CurrentMapUid();
     Scrubber_AutoOpen(pg);
     return pg;
@@ -422,8 +473,11 @@ void Ghosts_Remove(PluginGhost@ pg, bool notify = true) {
     if (g_scrubGhost is pg) Scrubber_Close();
     TimeCtl_Release(pg);
     Spectate_ForgetGhost(pg.instId);
+#if MP4 || TURBO
+    RecordedInputs_Release(pg);
+#endif
     g_ghosts.RemoveAt(uint(g_ghosts.FindByRef(pg)));
-    if (notify) SetStatus("Removed " + pg.DisplayName() + ". It stops driving at your next restart.");
+    if (notify) SetStatus("Removed " + pg.DisplayName() + "\\$z. It stops driving at your next restart.", true);
 }
 
 void Ghosts_RemoveAll() {
@@ -442,6 +496,9 @@ void Ghosts_RemoveAll() {
 
 // Drop our bookkeeping without touching the race (used on map change).
 void Ghosts_ForgetAll() {
+#if MP4 || TURBO
+    DrivingInputs_ClearKeys();
+#endif
     g_removedInstIds.RemoveRange(0, g_removedInstIds.Length);
     g_ignoredInstIds.RemoveRange(0, g_ignoredInstIds.Length);
     Spectate_Reset();

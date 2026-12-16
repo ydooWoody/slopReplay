@@ -88,6 +88,11 @@ void RenderInterface() {
         DrawUpdateBanner();
         if (g_specQueued !is null) {
             UI::TextWrapped(Spectate_QueuedHint());
+            if (Spectate_QueuedCanRestart()) {
+                if (UI::Button("Restart and watch##queued")) Spectate_RestartQueued();
+                AddSimpleTooltip("Restart your current attempt and follow this ghost.");
+                UI::SameLine();
+            }
             if (UI::Button("Cancel follow##queued")) @g_specQueued = null;
         }
         // MP4 Openplanet: UI::BeginTabBar returns void (not bool as in TM2020)
@@ -119,6 +124,15 @@ void DrawDebugTab() {
     UI::Text("Login: " + GetLocalLogin() + "  \\$888user id " + LocalUserId().Value);
 #if MP4 || TURBO
     GearCapture_Draw();
+    auto dashboard = Meta::GetPluginFromSiteID(103);
+    if (dashboard is null) @dashboard = Meta::GetPluginFromID("Dashboard");
+    if (dashboard !is null && dashboard.Enabled) {
+        if (UI::Button("Disable Dashboard")) {
+            dashboard.Enabled = false;
+            Meta::SaveSettings();
+        }
+        AddSimpleTooltip("Turn off the separate Dashboard overlay. You can re-enable it in Openplanet.");
+    }
 #endif
     if (UI::Button("Reset window size")) g_resetWindowSize = true;
     UI::Separator();

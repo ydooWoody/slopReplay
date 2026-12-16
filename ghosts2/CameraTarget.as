@@ -46,6 +46,40 @@ CGameControlCameraMaster@ TurboCamsMaster() {
     return set is null ? null : set.CamsMaster;
 }
 
+uint g_turboTrackCameraChecked;
+string g_turboTrackCamera;
+
+string Turbo_ActiveTrackCamera() {
+    if (g_turboTrackCameraChecked != 0 && Time::Now - g_turboTrackCameraChecked < 100)
+        return g_turboTrackCamera;
+    g_turboTrackCameraChecked = Time::Now;
+    g_turboTrackCamera = "";
+    auto terminal = TurboCameraTerminal();
+    auto player = terminal is null ? null : terminal.MediaClipPlayer;
+    auto clip = player is null ? null : player.Clip;
+    if (clip is null) return "";
+    for (uint i = 0; i < clip.Tracks.Length; i++) {
+        auto track = clip.Tracks[i];
+        if (track is null) continue;
+        for (uint j = 0; j < track.Blocks.Length; j++) {
+            auto camera = cast<CGameCtnMediaBlockCamera>(track.Blocks[j]);
+            if (camera is null || !camera.IsActive || !camera.IsInstalled) continue;
+            auto game = cast<CGameCtnMediaBlockCameraGame>(camera);
+            if (game !is null) {
+                for (uint n = 0; n < TurboNumberedCameraModes.Length; n++) {
+                    if (int(game.GameCam) == int(TurboNumberedCameraModes[n])) {
+                        g_turboTrackCamera = "Track " + TurboNumberedCameras[n];
+                        return g_turboTrackCamera;
+                    }
+                }
+            }
+            g_turboTrackCamera = "Track camera";
+            return g_turboTrackCamera;
+        }
+    }
+    return "";
+}
+
 // A race ghost's instance id is NOT a GameMobilId, which is what cost 0.6.0 its Turbo spectating: the
 // earlier attempt wrote the instance id straight into FollowedGameMobilId, every camera read it back
 // happily, and the view never moved. The scene keeps both numbers on the ghost's own mobil - ReplicaId is
@@ -77,33 +111,60 @@ string TurboCamKind(CGameControlCamera@ cam) {
     return n.Length == 0 ? "Camera" : n;
 }
 
-// Aim the managed cameras at `instId`, or back at the local vehicle when it is CamId_None. The engine
-// re-evaluates the target, so this is re-applied every frame from CamTarget_Update.
-bool CamTarget_ApplyTurbo(uint instId) {
+CGameControlCamera@ turboFollowCamera;
+uint turboFollowMobil;
+uint turboPreviousFollowMobil;
+
+void CamTarget_ReleaseTurboFollow() {
+    if (turboFollowCamera is null) return;
     auto master = TurboCamsMaster();
-    if (master is null) { g_camLastErr = "no camera set on the terminal"; return false; }
-    uint id = 0;
-    if (instId != CamId_None) {
-        id = TurboGhostMobilId(instId);
-        if (id == 0) {
-            // The ghost is in the race but the scene has not built its mobil (or it has been torn down at
-            // the end of its replay). Say so rather than silently aiming at the local car.
-            g_camLastErr = "that ghost has no vehicle in the scene to follow";
-            return false;
+    if (master !is null) {
+        for (uint i = 0; i < master.ManagedCams.Length; i++) {
+            if (master.ManagedCams[i] !is turboFollowCamera) continue;
+            if (turboFollowCamera.FollowedGameMobilId == turboFollowMobil)
+                turboFollowCamera.FollowedGameMobilId = turboPreviousFollowMobil;
+            break;
         }
     }
-    g_camLastErr = "";
-    for (uint i = 0; i < master.ManagedCams.Length; i++) {
-        auto cam = master.ManagedCams[i];
-        if (cam is null || cam.FollowedGameMobilId == id) continue;
-        cam.FollowedGameMobilId = id;
+    @turboFollowCamera = null;
+}
+
+// Bind only the camera we're about to use. The other instances belong to the race and may still be
+// active in track clips or transitions. Restore the previous binding when we relinquish this camera.
+bool CamTarget_ApplyTurbo(uint instId, int cameraIndex = -1) {
+    if (instId == CamId_None) {
+        CamTarget_ReleaseTurboFollow();
+        g_camLastErr = "";
+        return true;
+    }
+    auto master = TurboCamsMaster();
+    if (master is null) { g_camLastErr = "no camera set on the terminal"; return false; }
+    uint index = cameraIndex < 0 ? master.CurrentCam : uint(cameraIndex);
+    if (index >= master.ManagedCams.Length || master.ManagedCams[index] is null) return false;
+    auto camera = master.ManagedCams[index];
+    uint id = TurboGhostMobilId(instId);
+    if (id == 0) {
+        CamTarget_ReleaseTurboFollow();
+        g_camLastErr = "that ghost has no vehicle in the scene to follow";
+        return false;
+    }
+    if (camera !is turboFollowCamera) {
+        CamTarget_ReleaseTurboFollow();
+        @turboFollowCamera = camera;
+        turboPreviousFollowMobil = camera.FollowedGameMobilId;
+    }
+    turboFollowMobil = id;
+    if (camera.FollowedGameMobilId != id) {
+        camera.FollowedGameMobilId = id;
         g_camHookWrites++;
     }
+    g_camLastErr = "";
     return true;
 }
 
 // Switch the active camera by kind (see TurboCamKind). Empty name = leave the engine's choice alone.
 bool CamTarget_SetTurboCamKind(const string &in kind) {
+    if (g_specActive && Turbo_ActiveTrackCamera().Length != 0) return false;
     int numbered = TurboNumberedCameras.Find(kind);
     if (numbered >= 0) {
         auto terminal = TurboCameraTerminal();
@@ -321,11 +382,18 @@ void CamTarget_Update() {
     // Follow spectate: pick the vehicle cam (the engine would always use 0x12)
     g_camForcedCamId = (g_specActive && g_spectateCameraType == 1) ? Spectate_FollowCamId() : 0;
 #if TURBO
-    if (TurboChase_IsMode(g_turboSpectateCam) && id != CamId_None) {
+    if (id == CamId_None || Turbo_ActiveTrackCamera().Length != 0) {
+        TurboChase_Release();
+        CamTarget_ReleaseTurboFollow();
+        CamTarget_ReleaseTurboNumberedCam();
+        return;
+    }
+    if (TurboChase_IsMode(g_turboSpectateCam)) {
         // Turbo still needs the ghost bound to its camera manager when using a custom pose.
         // Without this handoff the viewport can stay on the local car's last camera.
-        CamTarget_ApplyTurbo(id);
-        if (!TurboChase_Update(Ghosts_FindByInstId(id), g_turboSpectateCam == TurboGhostChaseClose)) {
+        int index = CamTarget_TurboCamIndex("Free");
+        if (index < 0 || !CamTarget_ApplyTurbo(id, index)
+            || !TurboChase_Update(Ghosts_FindByInstId(id), g_turboSpectateCam == TurboGhostChaseClose)) {
             TurboChase_Release();
             g_camLastErr = "ghost chase could not read the ghost pose";
         } else {
@@ -334,16 +402,19 @@ void CamTarget_Update() {
         return;
     }
     TurboChase_Release();
-    CamTarget_ApplyTurbo(id);
     // The camera kind has to be re-asserted too: leaving the spectated car re-selects the race camera.
-    if (id != CamId_None) CamTarget_SetTurboCamKind(g_turboSpectateCam);
+    int index = g_turboSpectateCam.Length == 0 ? -1 : CamTarget_TurboCamIndex(g_turboSpectateCam);
+    if ((index >= 0 || g_turboSpectateCam.Length == 0) && CamTarget_ApplyTurbo(id, index))
+        CamTarget_SetTurboCamKind(g_turboSpectateCam);
 #endif
 }
 
 void CamTarget_Clear() {
 #if TURBO
     TurboChase_Release();
+    CamTarget_ReleaseTurboFollow();
     CamTarget_ReleaseTurboNumberedCam();
+    g_turboTrackCameraChecked = 0;
 #endif
     g_camWantId = CamId_None;
     g_camForcedId = CamId_None;

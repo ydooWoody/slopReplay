@@ -7,6 +7,68 @@ int g_scrubDragValue = -1;
 uint g_scrubLastHover = 0;          // Time::Now when the mouse was last over the strip
 vec2 g_scrubLastSize = vec2(0, 0);  // last drawn window size (hover test while the strip is hidden)
 bool g_scrubShowDetails = false;
+string g_scrubJumpTime;
+bool g_scrubJumpInvalid;
+
+int Scrubber_ParseTime(const string &in input) {
+    string value = input.Trim();
+    if (value.Length == 0 || value.Length > 16) return -1;
+    auto fields = value.Split(":");
+    if (fields.Length > 3) return -1;
+    auto seconds = fields[fields.Length - 1].Split(".");
+    if (seconds.Length > 2 || (seconds.Length == 2 && seconds[1].Length > 3)) return -1;
+    fields[fields.Length - 1] = seconds[0];
+    if (seconds.Length == 2) fields.InsertLast(seconds[1]);
+    uint64 total = 0;
+    uint decimals = seconds.Length - 1;
+    for (uint i = 0; i < fields.Length; i++) {
+        string field = fields[i];
+        if (field.Length == 0 || field.Length > 7) return -1;
+        for (uint j = 0; j < field.Length; j++) if (field[j] < 48 || field[j] > 57) return -1;
+        uint n = Text::ParseUInt(field);
+        if (decimals == 1 && i == fields.Length - 1) {
+            total = total * 1000 + n * (field.Length == 1 ? 100 : field.Length == 2 ? 10 : 1);
+        } else {
+            if (i > 0 && n >= 60) return -1;
+            total = total * 60 + n;
+        }
+    }
+    if (decimals == 0) total *= 1000;
+    return total <= 0x7fffffff ? int(total) : -1;
+}
+
+void Scrubber_DrawJump(PluginGhost@ pg, int time, int maxTime) {
+    UI::BeginDisabled(time < 0 || !TimeCtl_Available());
+    if (UI::Button("Jump to time")) {
+        g_scrubJumpTime = time == 0 ? "0:00.000" : FormatTime(uint(time));
+        g_scrubJumpInvalid = false;
+        UI::OpenPopup("g2-jump-time");
+    }
+    if (UI::BeginPopup("g2-jump-time")) {
+        UI::SetNextItemWidth(170);
+        bool submit = false;
+        g_scrubJumpTime = UI::InputText("##jump-time", g_scrubJumpTime, submit, UI::InputTextFlags::EnterReturnsTrue);
+        UI::SameLine();
+        if (UI::Button("Go") || submit) {
+            int target = Scrubber_ParseTime(g_scrubJumpTime);
+            g_scrubJumpInvalid = target < 0 || target > maxTime;
+            if (!g_scrubJumpInvalid) {
+                Ctl_Seek(pg, uint(target));
+                UI::CloseCurrentPopup();
+            }
+        }
+        UI::TextDisabled("Enter seconds or h:mm:ss.mmm.");
+        if (g_scrubJumpInvalid) UI::Text("Enter a time within this replay.");
+        UI::EndPopup();
+    }
+    UI::EndDisabled();
+}
+
+void Scrubber_DrawTimelineUnlock() {
+    if (UI::Button("Unlock timeline")) TimeCtl_UnlockTimeline();
+    AddSimpleTooltip(g_timelineUnlockError.Length == 0
+        ? "Allow a seek anywhere in the recorded ghost while spectating in solo." : g_timelineUnlockError);
+}
 
 void Scrubber_Open(PluginGhost@ pg) {
     if (pg !is g_scrubGhost) Scrubber_EndDrag();
@@ -36,7 +98,7 @@ float Scrubber_Width() { return Math::Min(660.0f, (ScreenWidth() / UI::GetScale(
 float Scrubber_LastHeight() { return g_scrubLastSize.y > 0 ? g_scrubLastSize.y : 64.0f; }
 
 bool Scrubber_ShouldShow(float w) {
-    if (!S_ScrubAutoHide || g_scrubDragging || g_specActive) return true;
+    if (!S_ScrubAutoHide || g_scrubDragging || g_specActive || g_specQueued !is null) return true;
     if (S_ScrubShowBeforeStart && Scrubber_InCountdown()) return true;
     // The hover test below needs a live mouse position, which there is not while the Openplanet overlay is
     // hidden - and that is exactly when the strip matters most. So while playback is being held (paused, or
@@ -86,30 +148,32 @@ string SpeedLabel(float speed) {
     return Text::Format("%.2gx", speed);
 }
 
+const array<float> PlaybackSpeeds = {0.01f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+
 float NextSpeed(float speed) {
-    if (speed < 0.1) return 0.1;
-    if (speed < 0.25) return 0.25;
-    if (speed < 0.5) return 0.5;
-    if (speed < 1.0) return 1.0;
-    if (speed < 2.0) return 2.0;
-    if (speed < 4.0) return 4.0;
-    return 0.01;
+    for (uint i = 0; i < PlaybackSpeeds.Length; i++)
+        if (PlaybackSpeeds[i] > speed) return PlaybackSpeeds[i];
+    return PlaybackSpeeds[PlaybackSpeeds.Length - 1];
 }
 
 float PrevSpeed(float speed) {
-    if (speed > 4.0) return 4.0;
-    if (speed > 2.0) return 2.0;
-    if (speed > 1.0) return 1.0;
-    if (speed > 0.5) return 0.5;
-    if (speed > 0.25) return 0.25;
-    if (speed > 0.1) return 0.1;
-    return 4.0;
+    for (int i = int(PlaybackSpeeds.Length) - 1; i >= 0; i--)
+        if (PlaybackSpeeds[i] < speed) return PlaybackSpeeds[i];
+    return PlaybackSpeeds[0];
+}
+
+void DrawPlaybackSpeedButton(PluginGhost@ ghost, const string &in prefix = "", float width = 0.0f) {
+    if (UI::Button(prefix + SpeedLabel(ghost.speed) + "##spd", vec2(width, 0)))
+        Ctl_SetSpeed(ghost, NextSpeed(ghost.speed));
+    if (UI::IsItemHovered() && UI::IsMouseClicked(UI::MouseButton::Right))
+        Ctl_SetSpeed(ghost, PrevSpeed(ghost.speed));
+    AddSimpleTooltip("Left-click to speed up. Right-click to slow down.");
 }
 
 void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
     for (uint i = 0; i < list.Length; i++) {
         auto g = list[i];
-        if (g is null || g.instId == 0) continue;
+        if (g is null || g.instId == 0 || !Ghosts_ShowInPlayback(g)) continue;
         any = true;
         bool cur = g_specActive && g_specInstId == g.instId;
         bool queued = g_specQueued is g;
@@ -121,10 +185,10 @@ void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
         if (UI::MenuItem(label, "", cur || queued)) {
             if (cur) Spectate_Stop();
             else if (queued) @g_specQueued = null;
-            else Spectate_Start(g.instId);
+            else Spectate_Queue(g);
         }
         if (queued) AddSimpleTooltip("Cancel queued follow");
-        else if (!live) AddSimpleTooltip(Race_RunStarted() ? "No playback right now (seek it back or restart)" : "Follow automatically when the run starts");
+        else if (!live) AddSimpleTooltip("Follow this ghost as soon as it is ready.");
     }
 }
 
@@ -144,13 +208,18 @@ void DrawScrubberWindow() {
         if (g_scrubGhost !is null) Scrubber_Close();
         return;
     }
-    if (InGameMenuOpen()) return;
+    if (InGameMenuOpen()) {
+        Scrubber_EndDrag();
+        return;
+    }
+    if (!UI::IsOverlayShown()) Scrubber_EndDrag();
     auto pg = g_scrubGhost;
     bool avail = TimeCtl_Available();
     int t = TimeCtl_GhostTime(pg);
     bool knownFinish = pg.raceTime > 0 && pg.raceTime < 0x7fffffff;
     int maxT = knownFinish ? int(pg.raceTime) : Math::Max(60000, t);
-    int displayTime = Math::Min(t, maxT);
+    int actualTime = TimeCtl_EngineGhostTime(pg);
+    int displayTime = Math::Min(actualTime >= 0 ? actualTime : t, maxT);
 
     float w = Scrubber_Width();
     if (!Scrubber_ShouldShow(w)) return;
@@ -182,16 +251,7 @@ void DrawScrubberWindow() {
     if (UI::Button(Icons::StepForward + "##sf")) Ctl_Seek(pg, uint(Math::Min(maxT, displayTime + step)));
     AddSimpleTooltip("Forward " + step + " ms" + ReplayHotkeyHint(S_HotkeyForward));
     UI::SameLine();
-    if (UI::Button("Speed: " + SpeedLabel(pg.speed))) UI::OpenPopup("g2-speed");
-    AddSimpleTooltip("Choose how fast the ghost plays.");
-    if (UI::BeginPopup("g2-speed")) {
-        const array<float> speeds = {0.01f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
-        for (uint i = 0; i < speeds.Length; i++) {
-            float speed = speeds[i];
-            if (UI::MenuItem(SpeedLabel(speed), "", pg.speed == speed)) Ctl_SetSpeed(pg, speed);
-        }
-        UI::EndPopup();
-    }
+    DrawPlaybackSpeedButton(pg, "Speed: ");
     UI::SameLine();
     UI::BeginDisabled(!pg.Controlled());
     if (UI::Button("Sync##sync")) Ctl_Release(pg);
@@ -199,9 +259,10 @@ void DrawScrubberWindow() {
     UI::EndDisabled();
     UI::EndDisabled();
     bool locked = Lock_Enabled();
+    bool narrow = w < 540.0f;
     // Camera controls are only useful while this mode exposes a ghost camera target.
     if (CamTarget_WhyNotReady().Length == 0) {
-        UI::SameLine();
+        if (!narrow) UI::SameLine();
         // Locked: the strip drives the whole group, so the eye reflects whichever ghost is being spectated.
         bool anySpec = g_specActive && g_specInstId != 0;
         bool isSpec = anySpec && (locked || g_specInstId == pg.instId);
@@ -220,9 +281,9 @@ void DrawScrubberWindow() {
 #if TURBO
         string cameraLabel = Spectate_TurboCamLabel();
         if (cameraLabel == TurboGhostChaseClose) cameraLabel = "Close chase";
-        if (UI::Button("Cam: " + cameraLabel)) UI::OpenPopup("g2-camera");
-        AddSimpleTooltip("Change the view while following a ghost" + ReplayHotkeyHint(S_HotkeyCamera)
-            + ". On Turbo maps with a forced camera at the start, use Freeze start for ghost review first.");
+        if (UI::Button(cameraLabel + "##current-cam")) UI::OpenPopup("g2-camera");
+        AddSimpleTooltip("Selected view: " + g_turboSpectateCam + ReplayHotkeyHint(S_HotkeyCamera)
+            + ". When a track camera is active, it controls the view.");
         if (UI::BeginPopup("g2-camera")) {
             auto kinds = CamTarget_TurboCameraChoices();
             for (uint i = 0; i < kinds.Length; i++) {
@@ -256,12 +317,16 @@ void DrawScrubberWindow() {
         }
 #endif
     }
-    UI::SameLine();
+    if (!narrow || CamTarget_WhyNotReady().Length == 0) UI::SameLine();
     if (UI::Button((locked ? "Linked" : "Solo") + "##lock")) Lock_Set(!locked);
     AddSimpleTooltip(locked ? "All started ghosts scrub, pause and change speed together. Click to control one at a time."
         : "Controls affect only this ghost. Click to link the playback of all started ghosts.");
-    if (t < 0 && CurrentRules() !is null) {
-        UI::SameLine();
+    bool restartAndWatch = g_specQueued is pg && Spectate_QueuedCanRestart();
+    bool restartRun = g_specQueued is null && t < 0 && Race_RunStarted() && CurrentRules() !is null;
+    if (restartAndWatch) {
+        if (UI::Button("Restart and watch##g2-respawn")) Spectate_RestartQueued();
+        AddSimpleTooltip("Restart your current attempt and follow this ghost.");
+    } else if (restartRun) {
         if (UI::Button("Restart run##g2-respawn")) Ghosts_RestartForAdds();
         AddSimpleTooltip("Restart the run to start queued ghosts");
     }
@@ -271,18 +336,22 @@ void DrawScrubberWindow() {
     AddSimpleTooltip("Show segment looping, checkpoint comparisons, input jumps and the recorded input timeline.");
 #endif
 
-    UI::BeginDisabled(!avail || t < 0);
+    bool waitingForFollow = g_specQueued is pg;
+    UI::BeginDisabled(!avail || (t < 0 && !(waitingForFollow && knownFinish)));
     UI::SetNextItemWidth(-1);
-    string fmt = t < 0 ? "-" : FormatTime(uint(displayTime));
-    float shown = g_scrubDragging && g_scrubDragValue >= 0 ? float(g_scrubDragValue) : float(Math::Max(0, displayTime));
+    int sliderTime = displayTime;
+    if (waitingForFollow && g_specQueuedSeek >= 0) sliderTime = g_specQueuedSeek;
+    if (g_scrubDragging && g_scrubDragValue >= 0) sliderTime = g_scrubDragValue;
+    string fmt = sliderTime < 0 ? "-" : sliderTime == 0 ? "0:00.000" : FormatTime(uint(sliderTime));
+    float shown = float(Math::Max(0, sliderTime));
     float v = UI::SliderFloat("##g2-scrub-slider", shown, 0.0f, float(maxT), fmt, UI::SliderFlags::NoInput);
-    if (UI::IsItemActive()) {
+    if (UI::IsOverlayShown() && UI::IsItemActive()) {
         // Hold the clock while the slider is held, otherwise the engine advances it between our seeks and the
         // ghost flips between the slider value and one tick ahead.
         if (!g_scrubDragging) {
             g_scrubDragging = true;
             g_scrubWasPaused = pg.paused;
-            Ctl_SetPaused(pg, true);
+            if (!waitingForFollow) Ctl_SetPaused(pg, true);
         }
         int target = int(Math::Max(0.0f, v));
         if (target != g_scrubDragValue) {
@@ -293,8 +362,55 @@ void DrawScrubberWindow() {
         Scrubber_EndDrag();
     }
     UI::EndDisabled();
+    auto clock = Clock_Find(pg.clockRec);
+    if (waitingForFollow && g_specQueuedSeek >= 0) {
+        UI::TextDisabled("Will seek to " + FormatTime(uint(g_specQueuedSeek)) + " when the ghost starts.");
+        UI::SameLine();
+        if (UI::Button("Cancel seek")) Ctl_CancelSeek(pg);
+    } else if (avail && t >= 0) {
+        int limit = TimeCtl_SeekLimit(pg);
+        bool pending = clock !is null && clock.pendingSeek >= 0;
+        bool canUnlock = g_specInstId == pg.instId && TimeCtl_CanUnlockTimeline();
+        // Keep this row below the slider while dragging so a queued seek does
+        // not move the slider away from the pointer.
+        string reach = limit <= 0 ? "0:00.000" : FormatTime(uint(limit));
+        if (pending) {
+            UI::TextDisabled("Queued " + FormatTime(uint(clock.pendingSeek)) + " · Can seek to " + reach);
+            UI::SameLine();
+            if (UI::Button("Cancel seek")) Ctl_CancelSeek(pg);
+            AddSimpleTooltip("Keep the current playback position. Pause and Play work while a seek is queued.");
+        } else {
+            string range = limit < maxT ? "Can seek to " + reach : "Full timeline available";
+            bool vehicleDataEnded = false;
+#if MP4 || TURBO
+            if (pg.recordedLeaderboardRuns !is null || pg.recordedRecoveredRun !is null) {
+                auto run = pg.recordedLeaderboardRuns is null ? pg.recordedRecoveredRun : FindRecordedInputRun(pg, false);
+                int cutoff = RecordedVehicleCutoff(run);
+                if (cutoff >= 0 && displayTime > cutoff + 250) {
+                    vehicleDataEnded = true;
+                    range = "Car recording ends at " + FormatTime(uint(cutoff)) + ". Recorded inputs still play.";
+#if MP4
+                    range += " Install Replay Unlimiter before recording long runs.";
+#endif
+                }
+            }
+#endif
+            if (vehicleDataEnded) UI::TextWrapped(range);
+            else UI::TextDisabled(range);
+        }
+        if (canUnlock && !pending && limit < maxT) {
+            UI::SameLine();
+            Scrubber_DrawTimelineUnlock();
+        }
+        if (!pending && (!canUnlock || limit >= maxT)) {
+            UI::SameLine();
+            float spacing = UI::GetStyleVarVec2(UI::StyleVar::ItemSpacing).y;
+            UI::Dummy(vec2(1, UI::GetFrameHeightWithSpacing() - spacing));
+        }
+    }
 #if MP4 || TURBO
     if (g_scrubShowDetails) {
+        Scrubber_DrawJump(pg, displayTime, maxT);
         Analysis_DrawControls(pg, displayTime);
         if (t >= 0 && S_ShowRecordedInputTrace) {
             auto run = FindRecordedInputRun(pg);

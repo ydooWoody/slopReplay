@@ -112,15 +112,41 @@ uint g_timeCtlWrites = 0;      // hook writes
 string g_timeCtlLastErr = "";
 Dev::HookInfo@ g_clockHook;
 
+// Both native ghost ticks subtract the start time from the playback clock,
+// then discard the result when the start looks like an unsigned future time.
+// Use a signed comparison during explicit solo replay review so the same
+// subtraction also accepts a negative start. The race clock is independent.
+#if TURBO
+const uint TimelineGuardRva = 0x510c68;
+const uint TimelineConditionOffset = 2;
+const string TimelineUnsignedCondition = "76";
+const string TimelineSignedCondition = "7E";
+const string TimelineGuardOriginal = "3B C1 76 04 2B C1 EB 02 33 C0";
+const string TimelineGuardSigned = "3B C1 7E 04 2B C1 EB 02 33 C0";
+#else
+const uint TimelineGuardRva = 0x848f70;
+const uint TimelineConditionOffset = 9;
+const string TimelineUnsignedCondition = "46";
+const string TimelineSignedCondition = "4E";
+const string TimelineGuardOriginal = "3B D1 48 8D 54 24 40 41 0F 46 C1";
+const string TimelineGuardSigned = "3B D1 48 8D 54 24 40 41 0F 4E C1";
+#endif
+uint64 g_timelineGuard;
+string g_timelineUnlockError;
+
 // --- the clock hook ---------------------------------------------------------
 
 // One entry per record whose clock we own. Written from Update(), consumed inside the hook (same thread).
 class ClockEntry {
     uint64 rec = 0;
     double wanted = 0;      // ms into the replay
+    int seekLimit = -1;      // newest usable engine clock, in replay milliseconds
+    int pendingSeek = -1;
     float speed = 1.0;
     bool paused = false;
     uint lastNowMs = 0;
+    uint originalStart = 0;
+    uint signedStart = 0xffffffff;
 #if TURBO
     // The engine's own playback clock, recovered from the record rather than read from a second clock that
     // does not agree with it. See TimeCtl_WriteClocks.
@@ -150,18 +176,89 @@ ClockEntry@ Clock_Find(uint64 rec) {
     return null;
 }
 
+bool TimeCtl_CanUnlockTimeline() {
+    auto app = App();
+    return S_TimeControl && g_clockHook !is null && g_specActive && CurrentRules() !is null
+        && app !is null && (app.Network is null || !app.Network.IsMultiInternet);
+}
+
+bool TimeCtl_UnlockTimeline() {
+    if (g_timelineGuard != 0) return true;
+    if (!TimeCtl_CanUnlockTimeline()) return false;
+    uint64 address = Dev::BaseAddress() + TimelineGuardRva;
+    uint count = (TimelineGuardOriginal.Length + 1) / 3;
+    try {
+        if (Dev::Read(address, count) == TimelineGuardOriginal) {
+            Dev::Patch(address + TimelineConditionOffset, TimelineSignedCondition);
+            if (Dev::Read(address, count) == TimelineGuardSigned) {
+                g_timelineGuard = address;
+                g_timelineUnlockError = "";
+                return true;
+            }
+        }
+    } catch {}
+    g_timelineUnlockError = "Full timeline unavailable on this executable. The seek remains queued.";
+    return false;
+}
+
+void TimeCtl_RestoreSignedStart(PluginGhost@ pg, ClockEntry@ clock) {
+    if (clock is null || clock.signedStart == 0xffffffff) return;
+    GhostSlot slot;
+    if (TimeCtl_Resolve(pg, slot) && slot.rec == clock.rec
+        && SafeU32(slot.rec + O_Rec_StartTime) == clock.signedStart) {
+        Dev::Write(slot.rec + O_Rec_StartTime, clock.originalStart);
+    }
+    clock.signedStart = 0xffffffff;
+}
+
+void TimeCtl_RestoreTimeline() {
+    if (g_timelineGuard == 0) return;
+    for (uint i = 0; i < g_ghosts.Length; i++)
+        TimeCtl_RestoreSignedStart(g_ghosts[i], Clock_Find(g_ghosts[i].clockRec));
+    for (uint i = 0; i < g_engineGhosts.Length; i++)
+        TimeCtl_RestoreSignedStart(g_engineGhosts[i], Clock_Find(g_engineGhosts[i].clockRec));
+    uint count = (TimelineGuardSigned.Length + 1) / 3;
+    try {
+        if (Dev::Read(g_timelineGuard, count) == TimelineGuardSigned)
+            Dev::Patch(g_timelineGuard + TimelineConditionOffset, TimelineUnsignedCondition);
+    } catch { warn("slopReplay++: could not restore the ghost timeline guard"); }
+    g_timelineGuard = 0;
+}
+
+// Keep an explicit seek separate from playback so reaching the native clock
+// limit never creates an invisible time debt. The fallback always uses it.
+uint Clock_ApplyLimit(ClockEntry@ e, uint nowMs, bool unlocked = false) {
+    e.seekLimit = unlocked && nowMs < 0x7fffffff ? 0x7fffffff : int(Math::Min(nowMs, uint(0x7fffffff)));
+    if (e.pendingSeek >= 0 && e.pendingSeek <= e.seekLimit) {
+        e.wanted = double(e.pendingSeek);
+        e.pendingSeek = -1;
+    }
+    if (e.wanted > double(e.seekLimit)) e.wanted = double(e.seekLimit);
+    if (e.wanted < 0) e.wanted = 0;
+    return uint(e.wanted);
+}
+
+uint Clock_WriteExact(ClockEntry@ entry, uint nowMs) {
+    uint elapsed = Clock_ApplyLimit(entry, nowMs, g_timelineGuard != 0 && g_specActive);
+    // All ones is the engine's uninitialised record marker. Wait one native
+    // tick before applying that single boundary value.
+    if (elapsed == nowMs + 1) elapsed = nowMs;
+    uint start = nowMs - elapsed;
+    Dev::Write(entry.rec + O_Rec_StartTime, start);
+    entry.signedStart = elapsed > nowMs ? start : 0xffffffff;
+    return elapsed;
+}
+
 // Hook callback: runs at the entry of RaceGhostRecord_UpdatePlaybackTime for every record, every frame.
 void OnUpdatePlaybackTime(uint64 rdx, uint64 r8) {
     for (uint i = 0; i < g_clock.Length; i++) {
         auto e = g_clock[i];
         if (e.rec != rdx) continue;
         uint nowMs = uint(r8 / 1000000);
-        if (e.lastNowMs != 0 && nowMs > e.lastNowMs && !e.paused) e.wanted += double(nowMs - e.lastNowMs) * e.speed;
+        if (e.lastNowMs != 0 && nowMs > e.lastNowMs && nowMs - e.lastNowMs <= 5000 && !e.paused)
+            e.wanted += double(nowMs - e.lastNowMs) * e.speed;
         e.lastNowMs = nowMs;
-        if (e.wanted < 0) e.wanted = 0;
-        uint w = uint(e.wanted);
-        if (w > nowMs) w = nowMs;
-        Dev::Write(rdx + O_Rec_StartTime, uint(nowMs - w));
+        Clock_WriteExact(e, nowMs);
         g_timeCtlWrites++;
         return;
     }
@@ -194,10 +291,7 @@ void OnTurboTickPlayback(uint ecx, uint eax) {
             }
             if (step > 0) e.lastNowMs = nowMs;
         }
-        if (e.wanted < 0) e.wanted = 0;
-        uint w = uint(e.wanted);
-        if (w > nowMs) w = nowMs;
-        Dev::Write(e.rec + O_Rec_StartTime, uint(nowMs - w));
+        uint w = Clock_WriteExact(e, nowMs);
         e.hookNow = nowMs;
         e.hookWrote = uint(nowMs - w);
         e.wantedAtWrite = double(w);
@@ -250,6 +344,7 @@ bool TimeCtl_InstallHook() {
 }
 
 void TimeCtl_RemoveHook() {
+    TimeCtl_RestoreTimeline();
     if (g_clockHook !is null) {
         Dev::Unhook(g_clockHook);
         @g_clockHook = null;
@@ -503,6 +598,19 @@ int TimeCtl_EngineGhostTime(PluginGhost@ pg) {
     return slot.engineGhostTime;
 }
 
+int TimeCtl_SeekLimit(PluginGhost@ pg) {
+    if (pg is null) return -1;
+    if (g_timelineGuard != 0 && g_specActive) return 0x7fffffff;
+    auto clock = Clock_Find(pg.clockRec);
+    if (clock !is null && clock.seekLimit >= 0) return clock.seekLimit;
+    GhostSlot slot;
+    if (!TimeCtl_Resolve(pg, slot) || slot.engineGhostTime < 0) return -1;
+    // On the first seek the hook has not written this record yet. Use the
+    // clock implied by the current record until the hook supplies its limit.
+    uint64 now = uint64(slot.startTime) + uint(slot.engineGhostTime);
+    return now > 0x7fffffff ? 0x7fffffff : int(now);
+}
+
 // How far the rendered ghost is from where slopReplay++ is holding it, in ms (-1 = not measurable). A held ghost
 // should read 0; anything that moves frame to frame is visible as a vibrating car.
 int TimeCtl_HoldError(PluginGhost@ pg) {
@@ -523,6 +631,7 @@ ClockEntry@ TimeCtl_Own(PluginGhost@ pg) {
     if (e is null) {
         @e = ClockEntry();
         e.rec = slot.rec;
+        e.originalStart = slot.startTime;
         e.wanted = double(slot.ghostTime < 0 ? 0 : slot.ghostTime);
         g_clock.InsertLast(e);
     }
@@ -536,6 +645,7 @@ ClockEntry@ TimeCtl_Own(PluginGhost@ pg) {
 // Drop every owned clock (map change / forget-all): a stale entry would hijack whatever record the engine later
 // allocates at the same address.
 void TimeCtl_ReleaseAll() {
+    TimeCtl_RestoreTimeline();
     g_clock.RemoveRange(0, g_clock.Length);
 }
 
@@ -555,7 +665,11 @@ void TimeCtl_Release(PluginGhost@ pg) {
     pg.paused = false;
     pg.speed = 1.0;
     for (uint i = 0; i < g_clock.Length; i++) {
-        if (g_clock[i].rec == pg.clockRec) { g_clock.RemoveAt(i); break; }
+        if (g_clock[i].rec == pg.clockRec) {
+            TimeCtl_RestoreSignedStart(pg, g_clock[i]);
+            g_clock.RemoveAt(i);
+            break;
+        }
     }
     pg.clockRec = 0;
 }
@@ -563,15 +677,29 @@ void TimeCtl_Release(PluginGhost@ pg) {
 bool TimeCtl_Seek(PluginGhost@ pg, uint ghostTimeMs) {
     auto e = TimeCtl_Own(pg);
     if (e is null) return false;
-    e.wanted = double(ghostTimeMs);
-    pg.heldTime = float(ghostTimeMs);
+    int target = int(Math::Min(ghostTimeMs, uint(0x7fffffff)));
+    if (target == 0 || target <= TimeCtl_SeekLimit(pg)) {
+        e.wanted = double(target);
+        e.pendingSeek = -1;
+        pg.heldTime = float(target);
+    } else {
+        e.pendingSeek = target;
+    }
     return true;
 }
 
+void TimeCtl_CancelSeek(PluginGhost@ pg) {
+    if (pg is null) return;
+    auto e = Clock_Find(pg.clockRec);
+    if (e !is null) e.pendingSeek = -1;
+}
+
 bool TimeCtl_SetPaused(PluginGhost@ pg, bool paused) {
-    if (pg is null) return false;
+    auto e = TimeCtl_Own(pg);
+    if (e is null) return false;
+    e.paused = paused;
     pg.paused = paused;
-    return TimeCtl_Own(pg) !is null;
+    return true;
 }
 
 bool TimeCtl_SetSpeed(PluginGhost@ pg, float speed) {
@@ -653,11 +781,9 @@ void TimeCtl_WriteClocks() {
 
         e.engineNow = engineNow;
         e.lastNowMs = engineNow;
-        if (e.wanted < 0) e.wanted = 0;
         uint target = engineNow + uint(e.tickEst + 0.5);
-        double w = e.wanted;
-        if (w > double(target)) w = double(target);
-        uint start = target - uint(w);
+        uint w = Clock_ApplyLimit(e, target);
+        uint start = target - w;
         Dev::Write(e.rec + O_Rec_StartTime, start);
         e.writtenStart = start;
         e.wantedAtWrite = w;
@@ -671,6 +797,7 @@ void TimeCtl_Update(float dt) {
     // New frame: everything resolved for the last one is stale. Bumped before any early return, so a frame
     // that skips time control does not leave the previous frame's answers looking current.
     if (++g_resolveFrame == 0) g_resolveFrame = 1;
+    if (g_timelineGuard != 0 && !TimeCtl_CanUnlockTimeline()) TimeCtl_RestoreTimeline();
     if (!S_TimeControl) {
         if (g_clockHook !is null) TimeCtl_RemoveHook();
         return;
