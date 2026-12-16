@@ -2,6 +2,11 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.6.1
+
+- Improve ghost gear estimates for Canyon and the 1UP Desert, Island, Rally, and Snow cars. The replay helper uses wheel rotation when it has a calibrated reading, including Island's fourth gear at high speed.
+- Keep a supported gear visible through short jumps and fill gaps when the recorded RPM caps out in top gear. These estimates use a lower-confidence tint.
+
 ## 1.6.0
 
 - Use **Watch** to load and follow a ghost directly from the leaderboard, a saved replay, ManiaExchange, PB or medal ghosts. Watching opens the scrubber.

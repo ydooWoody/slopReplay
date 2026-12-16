@@ -13,7 +13,7 @@ using System.Text;
 Gbx.LZO = new Lzo();
 Gbx.ZLib = new ReplayZLib();
 var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-const int vehicleSchemaVersion = 15;
+const int vehicleSchemaVersion = 17;
 if (args.Length == 2 && args[0] == "--serve-turbo")
     return TurboSavedReplayServer.Run(args[1]);
 
@@ -235,7 +235,7 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
         bool turboStadium = ghost.PlayerModel is { Id: "StadiumCar", Author: "Nadeo" } stadium
             && stadium.Collection.ToString() == "Vehicles"
             && ghost.Validate_ExeVersion?.StartsWith("TrackmaniaTurbo.", StringComparison.OrdinalIgnoreCase) == true;
-        var ratios = ReplayGearRatios(ghost.PlayerModel, turboStadium, out float wheelScale);
+        var ratios = ReplayGearRatios(ghost.PlayerModel, turboStadium, out float wheelScale, out bool useFrontWheels);
         float slipScale = wheelScale > 0f ? wheelScale
             : LearnWheelScale(data.Samples.OfType<CSceneVehicleCar.Sample>(), raceTime);
         bool challengeCanyon = ghost.PlayerModel is { Id: @"Vehicles\CanyonCar.Item.Gbx", Author: "bigbang1112" } item
@@ -246,6 +246,7 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
         List<byte>? lockedBrakeGears = ghost.PlayerModel is { Id: "CanyonCar", Author: "Nadeo" } model
             && model.Collection.ToString() == "Vehicles" ? [] : null;
         int inputIndex = -1;
+        int launchTime = -1;
         CSceneVehicleCar.Sample? previousCar = null;
         foreach (var sample in data.Samples)
         {
@@ -258,16 +259,32 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
             if (samples.Count > 0 && time <= samples[^1].TimeMs) continue;
             samples.Add(new VehicleSample(time, speed, rpm, car.TurboStrength > 0.0f, 0, 0,
                 ReadWheelSlip(car, previousCar, slipScale)));
-            evidence.Add(ReadGearEvidence(car, previousCar, wheelScale, challengeCanyon));
-            if (launchRatios is not null || lockedBrakeGears is not null)
+            var reading = ReadGearEvidence(car, previousCar, wheelScale, challengeCanyon, useFrontWheels);
+            if (launchRatios is not null || lockedBrakeGears is not null || useFrontWheels || challengeCanyon)
                 while (inputIndex + 1 < inputs.Count && inputs[inputIndex + 1].TimeMs <= time) inputIndex++;
+            bool underPower = inputIndex >= 0 && inputs[inputIndex].Throttle >= 0.85f && inputs[inputIndex].Brake < 0.1f;
+            if (useFrontWheels && underPower && SupportsClippedTopGear(rpm, reading, ratios[^1]))
+                reading = reading with { ClippedTopGear = true };
+            if (useFrontWheels || lockedBrakeGears is not null || challengeCanyon)
+            {
+                // A grounded stop gives the automatic gearbox a known starting point.
+                // Follow the launch only until there is room for an upshift or a loss of traction.
+                if (speed < 5f && car.FLOnGround && car.FROnGround && car.RLOnGround && car.RROnGround)
+                    launchTime = time;
+                else if (launchTime >= 0 && (time - launchTime > 1300 || car.SpeedForward < -2f
+                    || speed > 45f || rpm > 6500f || reading.Airborne))
+                    launchTime = -1;
+                if (launchTime >= 0 && underPower && car.RLOnGround && car.RROnGround
+                    && car.SpeedForward >= 18f && car.SpeedForward >= speed * 0.9f)
+                    reading = reading with { FromStandstill = true };
+            }
+            evidence.Add(reading);
             if (launchRatios is not null)
             {
-                bool underPower = inputIndex >= 0 && inputs[inputIndex].Throttle >= 0.85f && inputs[inputIndex].Brake < 0.1f;
                 bool planted = car.FLOnGround && car.FROnGround && car.RLOnGround && car.RROnGround;
                 bool straight = MathF.Abs(car.SpeedSideward) * 3.6f < car.SpeedForward * 0.10f;
                 launchRatios.Add(underPower && planted && straight && car.TurboStrength <= 0f
-                    ? evidence[^1].RoadRatio : 0f);
+                    ? reading.RoadRatio : 0f);
             }
             if (lockedBrakeGears is not null)
             {
@@ -278,8 +295,18 @@ static List<VehicleSample> ReadVehicleSamples(CGameCtnGhost ghost, int raceTime,
         }
         if (launchRatios is not null) ratios = LearnLaunchGears(samples, launchRatios);
         if (!ratios.IsEmpty)
-            DecodeGearSequence(samples, evidence, ratios, wheelScale <= 0f ? (byte)50 : (byte)100, challengeCanyon);
+            DecodeGearSequence(samples, evidence, ratios,
+                wheelScale <= 0f ? (byte)50 : useFrontWheels ? (byte)80 : (byte)100, challengeCanyon);
+        if (useFrontWheels) FillClippedTopGear(samples, evidence, (byte)ratios.Length);
         if (lockedBrakeGears is not null) FillLockedBrakeGears(samples, lockedBrakeGears);
+        if (useFrontWheels || lockedBrakeGears is not null || challengeCanyon)
+        {
+            for (int i = 0; i < samples.Count; i++)
+                if (evidence[i].FromStandstill && samples[i].EstimatedGear == 0)
+                    samples[i] = samples[i] with { EstimatedGear = 1, GearConfidence = 28 };
+            HoldGearAfterTakeoff(samples, evidence, useFrontWheels);
+        }
+        if (lockedBrakeGears is not null || challengeCanyon) FillCanyonCoastGaps(samples, evidence);
     }
     catch (Exception error) when (error is not OutOfMemoryException)
     {
@@ -336,8 +363,9 @@ static float[] LearnLaunchGears(List<VehicleSample> samples, List<float> roadRat
 
 // The ratios are engine RPM per km/h with the drivetrain coupled. Wheel scales convert
 // radians per second to equivalent km/h. Both were measured on real replay samples.
-static ReadOnlySpan<float> ReplayGearRatios(Ident? model, bool turboStadium, out float wheelScale)
+static ReadOnlySpan<float> ReplayGearRatios(Ident? model, bool turboStadium, out float wheelScale, out bool useFrontWheels)
 {
+    useFrontWheels = false;
     if (turboStadium)
     {
         // The Turbo and TM2 replays share the model ID but have different
@@ -369,17 +397,23 @@ static ReadOnlySpan<float> ReplayGearRatios(Ident? model, bool turboStadium, out
             wheelScale = 0f;
             return [85.8f, 61f, 45.7f, 34.7f, 26.1f, 19.7f];
         case (@"Vehicles\DesertCar.Item.Gbx", "Canyon", "bigbang1112"):
-            wheelScale = 0f;
-            return [0f, 69.5f, 48.9f, 38.2f, 30.2f];
+            // The captured first-gear wheel ratio settles before the road ratio does.
+            useFrontWheels = true;
+            wheelScale = 1.193f;
+            return [97f, 69.5f, 48.9f, 38.2f, 30.2f];
         case (@"Vehicles\RallyCar.Item.Gbx", "Canyon", "bigbang1112"):
-            wheelScale = 0f;
+            useFrontWheels = true;
+            wheelScale = 1.12f;
             return [116.1f, 98.2f, 72.8f, 56.6f, 45.7f];
         case (@"Vehicles\SnowCar.Item.Gbx", "Canyon", "bigbang1112"):
-            wheelScale = 0f;
-            return [0f, 86.6f, 62.7f, 46.2f, 36.4f];
+            useFrontWheels = true;
+            wheelScale = 1.69f;
+            return [122f, 86.6f, 62.7f, 46.2f, 36.4f];
         case (@"Vehicles\IslandCar.Item.Gbx", "Canyon", "bigbang1112"):
-            wheelScale = 0f;
-            return [74.4f, 38.8f, 22.2f];
+            useFrontWheels = true;
+            wheelScale = 1.194f;
+            // A 1UP replay reaches a fourth coupled plateau at 20 RPM per rad/s.
+            return [74.4f, 38.8f, 22.2f, 16.8f];
         case (@"Vehicles\CoastCar.Item.Gbx", "Canyon", "bigbang1112"):
             // No coupled first-gear samples in the capture. Keep its ratio unknown.
             wheelScale = 0f;
@@ -402,43 +436,58 @@ static ReadOnlySpan<float> ReplayGearRatios(Ident? model, bool turboStadium, out
 }
 
 static GearEvidence ReadGearEvidence(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale,
-    bool challengeCanyon)
+    bool challengeCanyon, bool useFrontWheels)
 {
     float forward = car.SpeedForward;
     float rpm = car.RPM;
-    bool moving = forward >= 18f && forward <= 700f;
+    bool moving = forward >= 18f && forward <= (useFrontWheels ? 1000f : 700f);
     bool airborne = !car.RLOnGround && !car.RROnGround && !car.FLOnGround && !car.FROnGround;
-    if (rpm < 2800f || !(forward is >= 25f and <= 600f) || (!car.RLOnGround && !car.RROnGround))
-        return new GearEvidence(moving, airborne, 0f, 0f, 0f);
+    bool hasRearContact = car.RLOnGround || car.RROnGround;
+    bool hasFrontContact = car.FLOnGround || car.FROnGround;
+    if (rpm < 1600f || !moving || !(hasRearContact || useFrontWheels && hasFrontContact))
+        return new GearEvidence(moving, airborne, false, false, 0f, 0f, 0f);
 
     float lateral = MathF.Abs(car.SpeedSideward) * 3.6f / forward;
     bool bothOnGround = car.RLOnGround && car.RROnGround;
-    float wheelSpeed = bothOnGround ? DrivenWheelSpeed(car, previous, wheelScale) : 0f;
+    float wheelSpeed = DrivenWheelSpeed(car, previous, wheelScale, useFrontWheels);
     // The Challenge item spends long stretches on loose surfaces. Ignore rear rotation
     // as gear evidence when it disagrees materially with the forward motion.
     if (challengeCanyon && (wheelSpeed < forward * 0.89f || wheelSpeed > forward * 1.13f))
         wheelSpeed = 0f;
     float wheelRatio = wheelSpeed > 0f && previous is not null ? (rpm + previous.RPM) * 0.5f / wheelSpeed : 0f;
-    float roadRatio = rpm / forward;
+    float roadRatio = rpm >= 2800f && forward >= 25f && (useFrontWheels || forward <= 600f) ? rpm / forward : 0f;
     float roadWeight = lateral <= 0.45f ? (bothOnGround ? 0.62f : 0.43f) : 0.27f;
     if (wheelSpeed > forward * 1.1f || wheelSpeed > 0f && wheelSpeed < forward * 0.9f)
         roadWeight *= 0.60f;
 
-    return new GearEvidence(true, false, roadRatio, wheelRatio, roadWeight);
+    return new GearEvidence(true, false, false, false, roadRatio, wheelRatio, roadWeight);
 }
 
-static float DrivenWheelSpeed(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale)
+static float DrivenWheelSpeed(CSceneVehicleCar.Sample car, CSceneVehicleCar.Sample? previous, float wheelScale,
+    bool useFrontWheels)
 {
-    if (wheelScale <= 0f || previous is null || !previous.RLOnGround || !previous.RROnGround || previous.SpeedForward < 20f) return 0f;
+    if (wheelScale <= 0f || previous is null || previous.SpeedForward < 18f) return 0f;
     int dt = car.Time.TotalMilliseconds - previous.Time.TotalMilliseconds;
-    if (dt is < 30 or > 150 || MathF.Abs(car.RPM - previous.RPM) > 0.15f * car.RPM) return 0f;
-    float left = WheelRotationDelta(car.RLWheelRotation, previous.RLWheelRotation);
-    float right = WheelRotationDelta(car.RRWheelRotation, previous.RRWheelRotation);
-    float average = (left + right) * 0.5f;
-    if (left <= 0f || right <= 0f || MathF.Abs(left - right) > average * 0.24f) return 0f;
-    float equivalentSpeed = average * wheelScale * 1000f / dt;
+    if (dt is < 30 or > 150 || MathF.Abs(car.RPM - previous.RPM) > 0.22f * car.RPM) return 0f;
+
+    float rear = 0f, front = 0f;
+    if (car.RLOnGround && car.RROnGround && previous.RLOnGround && previous.RROnGround)
+        rear = AxleRotation(car.RLWheelRotation, previous.RLWheelRotation, car.RRWheelRotation, previous.RRWheelRotation);
+    if (useFrontWheels && car.FLOnGround && car.FROnGround && previous.FLOnGround && previous.FROnGround)
+        front = AxleRotation(car.FLWheelRotation, previous.FLWheelRotation, car.FRWheelRotation, previous.FRWheelRotation);
+    if (rear > 0f && front > 0f && MathF.Abs(rear - front) > MathF.Max(rear, front) * 0.18f) return 0f;
+    float angle = rear > 0f && front > 0f ? (rear + front) * 0.5f : MathF.Max(rear, front);
+    float equivalentSpeed = angle * wheelScale * 1000f / dt;
     float roadSpeed = (car.SpeedForward + previous.SpeedForward) * 0.5f;
     return equivalentSpeed >= roadSpeed * 0.70f && equivalentSpeed <= roadSpeed * 1.65f ? equivalentSpeed : 0f;
+}
+
+static float AxleRotation(float left, float previousLeft, float right, float previousRight)
+{
+    float l = WheelRotationDelta(left, previousLeft);
+    float r = WheelRotationDelta(right, previousRight);
+    float average = (l + r) * 0.5f;
+    return l > 0f && r > 0f && MathF.Abs(l - r) <= average * 0.24f ? average : 0f;
 }
 
 static float WheelRotationDelta(float current, float previous)
@@ -725,6 +774,126 @@ static bool HasWeakGearEvidence(GearEvidence evidence, ReadOnlySpan<float> ratio
     return true;
 }
 
+static bool SupportsClippedTopGear(float rpm, GearEvidence evidence, float topRatio)
+{
+    // The stored RPM caps at about 11,000. At full throttle with ground and
+    // wheel speed in agreement, sustained speed above the tallest ratio at
+    // that cap is consistent with the automatic gearbox already in top.
+    return MathF.Abs(rpm - 11000f) <= 35f
+        && evidence.RoadWeight >= 0.4f
+        && evidence.RoadRatio > 0f && evidence.RoadRatio < topRatio * 0.96f
+        && evidence.WheelRatio > 0f && evidence.WheelRatio < topRatio * 0.96f
+        && MathF.Abs(evidence.WheelRatio / evidence.RoadRatio - 1f) <= 0.10f;
+}
+
+static void FillClippedTopGear(List<VehicleSample> samples, List<GearEvidence> evidence, byte top)
+{
+    int start = 0;
+    while (start < samples.Count)
+    {
+        if (!evidence[start].ClippedTopGear) { start++; continue; }
+        int end = start + 1;
+        while (end < samples.Count && evidence[end].ClippedTopGear
+            && samples[end].TimeMs - samples[end - 1].TimeMs <= 180
+            && MathF.Abs(samples[end].Speed - samples[end - 1].Speed) <= 35f)
+            end++;
+        if (samples[end - 1].TimeMs - samples[start].TimeMs >= 90)
+            for (int i = start; i < end; i++)
+                if (samples[i].EstimatedGear == 0)
+                    samples[i] = samples[i] with { EstimatedGear = top, GearConfidence = 32 };
+        start = end;
+    }
+
+    int left = -1;
+    for (int right = 0; right < samples.Count; right++)
+    {
+        if (!evidence[right].ClippedTopGear || samples[right].EstimatedGear != top) continue;
+        var after = samples[right];
+        if (left >= 0 && right > left + 1 && after.TimeMs - samples[left].TimeMs <= 350)
+        {
+            var before = samples[left];
+            int j = left + 1;
+            while (j < right && evidence[j].Moving && MathF.Abs(samples[j].Rpm - 11000f) <= 35f
+                && samples[j].Speed >= MathF.Min(before.Speed, after.Speed) * 0.94f
+                && (samples[j].EstimatedGear == 0 || samples[j].EstimatedGear == top))
+                j++;
+            if (j == right)
+                for (j = left + 1; j < right; j++)
+                    if (samples[j].EstimatedGear == 0)
+                        samples[j] = samples[j] with { EstimatedGear = top, GearConfidence = 24 };
+        }
+        left = right;
+    }
+}
+
+static void HoldGearAfterTakeoff(List<VehicleSample> samples, List<GearEvidence> evidence, bool clippedRpm)
+{
+    int takeoff = -1;
+    int grounded = -1;
+    for (int i = 1; i < samples.Count; i++)
+    {
+        var sample = samples[i];
+        var preceding = samples[i - 1];
+        if (sample.TimeMs - preceding.TimeMs > 180 || !evidence[i].Moving)
+        {
+            takeoff = -1;
+            grounded = -1;
+            continue;
+        }
+        if (!evidence[i - 1].Airborne && preceding.GearConfidence >= 32)
+            grounded = i - 1;
+        if (!evidence[i].Airborne)
+        {
+            takeoff = -1;
+            continue;
+        }
+        if (!evidence[i - 1].Airborne && grounded >= 0 && preceding.TimeMs - samples[grounded].TimeMs <= 250
+            && (preceding.EstimatedGear == 0 || preceding.EstimatedGear == samples[grounded].EstimatedGear))
+            takeoff = grounded;
+        if (takeoff < 0) continue;
+
+        var anchor = samples[takeoff];
+        int age = sample.TimeMs - anchor.TimeMs;
+        if (age > 1300 || MathF.Abs(sample.Speed - anchor.Speed) > anchor.Speed * 0.18f)
+        {
+            takeoff = -1;
+            continue;
+        }
+        // A weak reading on the ceiling can come from the first grounded
+        // sample after landing. Use the takeoff reading through that gap.
+        if (sample.EstimatedGear == 0 || clippedRpm && sample.GearConfidence < 25 && sample.Rpm >= 10965f)
+            samples[i] = sample with { EstimatedGear = anchor.EstimatedGear, GearConfidence = (byte)Math.Max(12, 29 - age / 75) };
+    }
+}
+
+static void FillCanyonCoastGaps(List<VehicleSample> samples, List<GearEvidence> evidence)
+{
+    int left = -1;
+    for (int right = 0; right < samples.Count; right++)
+    {
+        var after = samples[right];
+        if (after.GearConfidence < 40) continue;
+        if (left >= 0 && right > left + 1 && samples[left].EstimatedGear == after.EstimatedGear
+            && after.TimeMs - samples[left].TimeMs <= 5200)
+        {
+            var before = samples[left];
+            float minSpeed = MathF.Min(before.Speed, after.Speed) * 0.90f;
+            float maxSpeed = MathF.Max(before.Speed, after.Speed) * 1.10f;
+            int j = left + 1;
+            while (j < right && samples[j].TimeMs - samples[j - 1].TimeMs <= 180
+                && evidence[j].Moving && samples[j].Speed >= minSpeed && samples[j].Speed <= maxSpeed
+                && (samples[j].EstimatedGear == after.EstimatedGear
+                    || samples[j].EstimatedGear == 0 && (samples[j].Rpm < 2800f || evidence[j].Airborne)))
+                j++;
+            if (j == right && after.TimeMs - samples[j - 1].TimeMs <= 180)
+                for (j = left + 1; j < right; j++)
+                    if (samples[j].EstimatedGear == 0)
+                        samples[j] = samples[j] with { EstimatedGear = after.EstimatedGear, GearConfidence = 18 };
+        }
+        left = right;
+    }
+}
+
 static void WriteRuns(string path, IEnumerable<RecordedRun> runs, JsonSerializerOptions options)
 {
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -793,7 +962,8 @@ static int[] CountSpikes(List<(int TimeMs, float Steer)> samples, int raceTime)
 }
 
 record InputSample(int TimeMs, float Steer, float Throttle, float Brake);
-readonly record struct GearEvidence(bool Moving, bool Airborne, float RoadRatio, float WheelRatio, float RoadWeight)
+readonly record struct GearEvidence(bool Moving, bool Airborne, bool ClippedTopGear, bool FromStandstill,
+    float RoadRatio, float WheelRatio, float RoadWeight)
 {
     public float Score(float gearRatio)
     {
