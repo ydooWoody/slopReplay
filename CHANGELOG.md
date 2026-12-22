@@ -2,6 +2,11 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.7.1
+
+- Restore compilation on Trackmania Turbo with Openplanet 1.27.5. The HUD uses the player car for boost and freewheel and keeps wheel slip from VehicleState.
+- Use Turbo's 32-bit replay readers and its supported Dashboard disable command. TM2 retains its existing Openplanet API calls.
+
 ## 1.7.0
 
 - Show the current reachable time when a seek is queued. Play, pause, and cancel stay available while the game clock catches up in TM2 and Turbo.

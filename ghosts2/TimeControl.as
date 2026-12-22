@@ -368,7 +368,8 @@ void TimeCtl_RemoveHook() {
 
 uint64 SafeU64(uint64 addr) {
 #if TURBO
-    try { return Dev::SafeReadUInt64(uint(addr)); } catch { return 0; }
+    if (addr < 0x10000 || addr > 0xfffffff8) return 0;
+    try { return Dev::ReadUInt64(uint(addr)); } catch { return 0; }
 #else
     try { return Dev::SafeReadUInt64(addr); } catch { return 0; }
 #endif
@@ -376,7 +377,8 @@ uint64 SafeU64(uint64 addr) {
 
 uint SafeU32(uint64 addr) {
 #if TURBO
-    try { return Dev::SafeReadUInt32(uint(addr)); } catch { return 0; }
+    if (addr < 0x10000 || addr > 0xfffffffc) return 0;
+    try { return Dev::ReadUInt32(uint(addr)); } catch { return 0; }
 #else
     try { return Dev::SafeReadUInt32(addr); } catch { return 0; }
 #endif
@@ -509,7 +511,7 @@ bool TimeCtl_GhostPos(PluginGhost@ pg, vec3 &out pos) {
     uint64 vis = TimeCtl_TurboGhostRenderState(pg);
     if (vis == 0) return false;
     try {
-        pos = Dev::SafeReadVec3(uint(vis + O_Vis_Position));
+        pos = Dev::ReadVec3(uint(vis + O_Vis_Position));
     } catch { return false; }
     return Math::Abs(pos.x) <= 1000000 && Math::Abs(pos.y) <= 1000000 && Math::Abs(pos.z) <= 1000000;
 }
@@ -517,12 +519,14 @@ uint64 TimeCtl_TurboGhostRenderState(PluginGhost@ pg) {
     GhostSlot slot;
     if (!TimeCtl_Resolve(pg, slot) || !slot.started || slot.rec == 0) return 0;
     // The render objects can be replaced while the playback record remains live.
-    try {
-        uint mobil = Dev::SafeReadUInt32(uint(slot.rec + O_Rec_Mobil));
-        if (mobil == 0) return 0;
-        uint scene = Dev::SafeReadUInt32(uint(mobil + O_Mobil_SceneMobil));
-        return scene == 0 ? 0 : Dev::SafeReadUInt32(uint(scene + O_SceneMobil_Vis));
-    } catch { return 0; }
+    uint64 mobil = SafeU32(slot.rec + O_Rec_Mobil);
+    if (mobil == 0) return 0;
+    uint64 scene = SafeU32(mobil + O_Mobil_SceneMobil);
+    if (scene == 0) return 0;
+    uint64 vis = SafeU32(scene + O_SceneMobil_Vis);
+    // Check the full transform range before narrowing to Turbo's 32-bit addresses.
+    if (vis < 0x10000 || vis + O_Vis_Position + 11 > 0xffffffff || (vis & 3) != 0) return 0;
+    return vis;
 }
 
 bool TimeCtl_GhostPose(PluginGhost@ pg, vec3 &out pos, vec3 &out forward, vec3 &out up) {
@@ -531,9 +535,9 @@ bool TimeCtl_GhostPose(PluginGhost@ pg, vec3 &out pos, vec3 &out forward, vec3 &
     try {
         // The visual transform stores the up and forward axes before translation.
         uint64 axis = vis + O_Vis_Position - 24;
-        up = Dev::SafeReadVec3(uint(axis));
-        forward = Dev::SafeReadVec3(uint(axis + 12));
-        pos = Dev::SafeReadVec3(uint(axis + 24));
+        up = Dev::ReadVec3(uint(axis));
+        forward = Dev::ReadVec3(uint(axis + 12));
+        pos = Dev::ReadVec3(uint(axis + 24));
         float forwardLength = forward.Length();
         float upLength = up.Length();
         return forwardLength >= 0.9f && forwardLength <= 1.1f

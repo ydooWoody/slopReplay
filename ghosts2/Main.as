@@ -164,7 +164,11 @@ void DrawDebugTab() {
     if (dashboard is null) @dashboard = Meta::GetPluginFromID("Dashboard");
     if (dashboard !is null && dashboard.Enabled) {
         if (UI::Button("Disable Dashboard")) {
+#if TURBO
+            dashboard.Disable();
+#else
             dashboard.Enabled = false;
+#endif
             Meta::SaveSettings();
         }
         AddSimpleTooltip("Turn off the separate Dashboard overlay. You can re-enable it in Openplanet.");

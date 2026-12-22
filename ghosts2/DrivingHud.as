@@ -160,7 +160,7 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
         if (car.EngineTurboRatio > 0.0f || car.BonusModeIsTurbo) hud.effects |= EffectTurbo;
     }
 #if DEPENDENCY_VEHICLESTATE
-    if (S_DrivingHudWheelSlip || S_DrivingHudEffects) {
+    if (S_DrivingHudWheelSlip) {
         auto vis = VehicleState::ViewingPlayerState();
         if (vis !is null) DrivingHud_ReadLiveDetails(hud, vis);
     }
@@ -187,11 +187,9 @@ void DrivingHud_ReadLiveDetails(DrivingHudSample@ hud, CSceneVehicleVisState@ vi
     if (vis.m_vis is null) return;
     if (S_DrivingHudWheelSlip)
         hud.wheelSlip = vec4(vis.FLSlipCoef, vis.FRSlipCoef, vis.RLSlipCoef, vis.RRSlipCoef) * 100.0f;
+#if !TURBO
+    // Turbo reads freewheel and boost from the player car in DrivingHud_ReadLocal.
     if (!S_DrivingHudEffects) return;
-#if TURBO
-    hud.effects |= vis.ActiveEffects & EffectFreewheel;
-    if (vis.TurboActive) hud.effects |= EffectTurbo;
-#else
     hud.effects |= vis.ActiveEffects & 31;
     if (vis.TurboActive) hud.effects |= EffectTurbo;
 #endif
@@ -301,7 +299,7 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
                 try {
                     DrivingHud_ReadGhostEffects(hud, vis, hasRecordedBoost);
                     if (hud.rpm < 100) {
-                        float rpm = Dev::SafeReadFloat(uint(vis + 0x18C));
+                        float rpm = Dev::ReadFloat(uint(vis + 0x18C));
                         if (rpm >= 100 && rpm <= 30000) hud.rpm = rpm;
                     }
                 } catch {}
