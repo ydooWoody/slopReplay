@@ -155,8 +155,13 @@ bool CamTarget_ApplyTurbo(uint instId, int cameraIndex = -1) {
     }
     turboFollowMobil = id;
     if (camera.FollowedGameMobilId != id) {
+        if (TurboWatchLog_Active() && g_camHookWrites < turboWatchLogInitialCameraWrites + 12)
+            TurboWatchLog_Step("Before camera target write | index: " + index + " | camera: " + TurboCamKind(camera)
+                + " | previous mobil: " + camera.FollowedGameMobilId + " | next mobil: " + id);
         camera.FollowedGameMobilId = id;
         g_camHookWrites++;
+        if (TurboWatchLog_Active() && g_camHookWrites <= turboWatchLogInitialCameraWrites + 12)
+            TurboWatchLog_Step("Camera target write returned");
     }
     g_camLastErr = "";
     return true;
@@ -176,8 +181,16 @@ bool CamTarget_SetTurboCamKind(const string &in kind) {
             turboPreviousCamera = terminal.CameraSet.__CurrentCamera;
         }
         auto mode = TurboNumberedCameraModes[uint(numbered)];
-        terminal.__CamOverride = mode;
-        terminal.CameraSet.__CurrentCamera = mode;
+        if (terminal.__CamOverride != mode) {
+            TurboWatchLog_Once("Before terminal camera override write");
+            terminal.__CamOverride = mode;
+            TurboWatchLog_Once("Terminal camera override write returned");
+        }
+        if (terminal.CameraSet.__CurrentCamera != mode) {
+            TurboWatchLog_Once("Before camera set mode write");
+            terminal.CameraSet.__CurrentCamera = mode;
+            TurboWatchLog_Once("Camera set mode write returned");
+        }
     } else {
         CamTarget_ReleaseTurboNumberedCam();
     }
@@ -187,7 +200,11 @@ bool CamTarget_SetTurboCamKind(const string &in kind) {
     if (master is null) return false;
     int idx = CamTarget_TurboCamIndex(kind);
     if (idx < 0) return false;
-    if (master.CurrentCam != uint(idx)) master.CurrentCam = uint(idx);
+    if (master.CurrentCam != uint(idx)) {
+        TurboWatchLog_Once("Before managed camera index write | index: " + idx);
+        master.CurrentCam = uint(idx);
+        TurboWatchLog_Once("Managed camera index write returned");
+    }
     return true;
 }
 
@@ -382,6 +399,15 @@ void CamTarget_Update() {
     // Follow spectate: pick the vehicle cam (the engine would always use 0x12)
     g_camForcedCamId = (g_specActive && g_spectateCameraType == 1) ? Spectate_FollowCamId() : 0;
 #if TURBO
+    if (g_specActive && turboWatchLogFollowWithoutCamera) {
+        TurboWatchLog_Once("Camera binding bypassed for this Watch attempt");
+        TurboChase_Release();
+        CamTarget_ReleaseTurboFollow();
+        CamTarget_ReleaseTurboNumberedCam();
+        g_camForcedId = CamId_None;
+        return;
+    }
+    if (turboWatchLogFollowing) TurboWatchLog_Once("Checking track camera override");
     if (id == CamId_None || Turbo_ActiveTrackCamera().Length != 0) {
         TurboChase_Release();
         CamTarget_ReleaseTurboFollow();
@@ -389,6 +415,7 @@ void CamTarget_Update() {
         return;
     }
     if (TurboChase_IsMode(g_turboSpectateCam)) {
+        if (turboWatchLogFollowing) TurboWatchLog_Once("Applying custom chase camera");
         // Turbo still needs the ghost bound to its camera manager when using a custom pose.
         // Without this handoff the viewport can stay on the local car's last camera.
         int index = CamTarget_TurboCamIndex("Free");
@@ -398,14 +425,19 @@ void CamTarget_Update() {
             g_camLastErr = "ghost chase could not read the ghost pose";
         } else {
             g_camLastErr = "";
+            if (turboWatchLogFollowing) TurboWatchLog_Once("Custom chase camera ready");
         }
         return;
     }
     TurboChase_Release();
     // The camera kind has to be re-asserted too: leaving the spectated car re-selects the race camera.
     int index = g_turboSpectateCam.Length == 0 ? -1 : CamTarget_TurboCamIndex(g_turboSpectateCam);
-    if ((index >= 0 || g_turboSpectateCam.Length == 0) && CamTarget_ApplyTurbo(id, index))
+    if (turboWatchLogFollowing) TurboWatchLog_Once("Binding ghost to managed camera");
+    if ((index >= 0 || g_turboSpectateCam.Length == 0) && CamTarget_ApplyTurbo(id, index)) {
+        if (turboWatchLogFollowing) TurboWatchLog_Once("Selecting managed camera");
         CamTarget_SetTurboCamKind(g_turboSpectateCam);
+        if (turboWatchLogFollowing) TurboWatchLog_Once("Managed camera ready");
+    }
 #endif
 }
 

@@ -16,13 +16,18 @@
 
 bool ReplayDownloadWithinLimit(Net::HttpRequest@ request, uint maxBytes) {
 #if TURBO
-    // Older Turbo Openplanet exposes the response buffer after the request finishes.
-    if (!request.Finished()) return true;
-    auto body = request.Buffer();
-    return body !is null && body.GetSize() <= maxBytes;
+    // This Openplanet build does not reliably expose progress or a reusable buffer.
+    // Check the size of the downloaded file before opening it.
+    return true;
 #else
     return request.ProgressDownload() <= maxBytes;
 #endif
+}
+
+bool ReplaySaveDownload(Net::HttpRequest@ request, const string &in staging, uint maxBytes) {
+    request.SaveToFile(staging);
+    IO::File file(staging, IO::FileMode::Read);
+    return file.Size() > 0 && file.Size() <= maxBytes;
 }
 
 void ReplayCancelDownload(Net::HttpRequest@ request) {

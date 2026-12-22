@@ -2,7 +2,7 @@
 
 PluginGhost@ g_scrubGhost;
 bool g_scrubDragging = false;     // slider held: the clock is frozen at the slider value until release
-bool g_scrubWasPaused = false;
+bool g_scrubResumeAfterDrag = false;
 int g_scrubDragValue = -1;
 uint g_scrubLastHover = 0;          // Time::Now when the mouse was last over the strip
 vec2 g_scrubLastSize = vec2(0, 0);  // last drawn window size (hover test while the strip is hidden)
@@ -131,7 +131,8 @@ void Scrubber_EndDrag() {
     if (!g_scrubDragging) return;
     g_scrubDragging = false;
     g_scrubDragValue = -1;
-    if (g_scrubGhost !is null && !g_scrubWasPaused) Ctl_SetPaused(g_scrubGhost, false);
+    if (g_scrubGhost !is null && g_scrubResumeAfterDrag) Ctl_SetPaused(g_scrubGhost, false);
+    g_scrubResumeAfterDrag = false;
 }
 
 // Drop the scrubber if its ghost disappeared from our lists.
@@ -239,13 +240,22 @@ void DrawScrubberWindow() {
         return;
     }
 
-    UI::BeginDisabled(!avail || t < 0);
+    bool playbackReady = avail && t >= 0;
+#if TURBO
+    playbackReady = playbackReady && TurboPlaybackReadyForControl();
+#endif
+    UI::BeginDisabled(!playbackReady);
     // Step scales with playback speed: ¼x → 25 ms, 1x → 100 ms, 2x → 200 ms; min 1 ms.
     int step = Math::Max(1, int(float(S_ScrubStepMs) * pg.speed + 0.5f));
     if (UI::Button(Icons::StepBackward + "##sb")) Ctl_Seek(pg, uint(Math::Max(0, displayTime - step)));
     AddSimpleTooltip("Back " + step + " ms" + ReplayHotkeyHint(S_HotkeyBack));
     UI::SameLine();
-    if (UI::Button((pg.paused ? "Play" : "Pause") + "##pp")) Ctl_SetPaused(pg, !pg.paused);
+    if (UI::Button((pg.paused ? "Play" : "Pause") + "##pp")) {
+#if TURBO
+        TurboWatchLog_Step("Scrubber Pause/Play clicked | linked: " + Lock_Enabled() + " | spectating: " + g_specActive);
+#endif
+        Ctl_SetPaused(pg, !pg.paused);
+    }
     AddSimpleTooltip((pg.paused ? "Resume" : "Pause") + ReplayHotkeyHint(S_HotkeyPlayback));
     UI::SameLine();
     if (UI::Button(Icons::StepForward + "##sf")) Ctl_Seek(pg, uint(Math::Min(maxT, displayTime + step)));
@@ -340,30 +350,38 @@ void DrawScrubberWindow() {
     UI::BeginDisabled(!avail || (t < 0 && !(waitingForFollow && knownFinish)));
     UI::SetNextItemWidth(-1);
     int sliderTime = displayTime;
-    if (waitingForFollow && g_specQueuedSeek >= 0) sliderTime = g_specQueuedSeek;
+    if (waitingForFollow && t < 0 && g_specQueuedSeek >= 0) sliderTime = g_specQueuedSeek;
     if (g_scrubDragging && g_scrubDragValue >= 0) sliderTime = g_scrubDragValue;
     string fmt = sliderTime < 0 ? "-" : sliderTime == 0 ? "0:00.000" : FormatTime(uint(sliderTime));
     float shown = float(Math::Max(0, sliderTime));
     float v = UI::SliderFloat("##g2-scrub-slider", shown, 0.0f, float(maxT), fmt, UI::SliderFlags::NoInput);
-    if (UI::IsOverlayShown() && UI::IsItemActive()) {
+    bool sliderActive = UI::IsOverlayShown() && UI::IsItemActive();
+    if (sliderActive) {
         // Hold the clock while the slider is held, otherwise the engine advances it between our seeks and the
         // ghost flips between the slider value and one tick ahead.
         if (!g_scrubDragging) {
             g_scrubDragging = true;
-            g_scrubWasPaused = pg.paused;
-            if (!waitingForFollow) Ctl_SetPaused(pg, true);
+            g_scrubResumeAfterDrag = false;
         }
+        if (t >= 0 && !pg.paused) {
+            Ctl_SetPaused(pg, true);
+            g_scrubResumeAfterDrag = pg.paused;
+        }
+    }
+    // A click can change the ImGui value on the same frame that it releases the item.
+    if (UI::IsOverlayShown() && v != shown) {
         int target = int(Math::Max(0.0f, v));
         if (target != g_scrubDragValue) {
-            g_scrubDragValue = target;
+            if (sliderActive) g_scrubDragValue = target;
             Ctl_Seek(pg, uint(target));
         }
-    } else if (g_scrubDragging) {
+    }
+    if (!sliderActive && g_scrubDragging) {
         Scrubber_EndDrag();
     }
     UI::EndDisabled();
     auto clock = Clock_Find(pg.clockRec);
-    if (waitingForFollow && g_specQueuedSeek >= 0) {
+    if (waitingForFollow && t < 0 && g_specQueuedSeek >= 0) {
         UI::TextDisabled("Will seek to " + FormatTime(uint(g_specQueuedSeek)) + " when the ghost starts.");
         UI::SameLine();
         if (UI::Button("Cancel seek")) Ctl_CancelSeek(pg);

@@ -67,6 +67,11 @@ void DrivingInputs_OnKey(bool down, VirtualKey key) {
 }
 
 float DrivingInputs_Key(DrivingKey key) {
+#if TURBO
+    // During play Turbo can report a held key through ImGui before the
+    // Openplanet key callback reaches this plugin.
+    if (key != DrivingKey::None && UI::IsKeyDown(UI::Key(int(key)))) return 1.0f;
+#endif
     return drivingKeysHeld[DrivingInputs_VirtualKey(key)] ? 1.0f : 0.0f;
 }
 

@@ -26,6 +26,10 @@ string ReplayHotkeyHint(ReplayHotkey binding) {
 }
 
 UI::InputBlocking OnKeyPress(bool down, VirtualKey key) {
+#if TURBO
+    if (down && key == VirtualKey::Escape && TurboWatchLog_Active())
+        TurboWatchLog_Step("Escape pressed | native menu before key: " + InGameMenuOpen() + " | race ms: " + RaceNow());
+#endif
 #if MP4 || TURBO
     DrivingInputs_OnKey(down, key);
 #endif

@@ -555,7 +555,9 @@ void LbLoadInner(uint rank, bool watch, bool stageOnly) {
     if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
     if (e.url.Length == 0) { SetStatus("That record has no ghost url.", true, true); return; }
     SetStatus("Fetching ghost " + label + " ...");
+    if (watch) TurboWatchLog_Step("Leaderboard Watch | rank: " + rank + " | calling GhostRetrieve");
     auto g = dm.GhostRetrieve(e.url);
+    if (watch) TurboWatchLog_Step("Leaderboard GhostRetrieve returned | handle: " + (g !is null));
     if (g is null) { SetStatus("GhostRetrieve returned nothing for " + label + " (" + tostring(dm.LatestResult) + ").", true, true); return; }
     uint deadline = Time::Now + 20000;
     while (g.DataState == CGameGhostScript::EDataState::InProgress && Time::Now < deadline && LoadStillWanted()) yield();

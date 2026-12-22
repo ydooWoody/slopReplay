@@ -217,7 +217,13 @@ bool Race_SpawnLocal(uint delayMs) {
     auto rules = CurrentRules();
     auto p = LocalPlayer();
     if (rules is null || p is null || !Race_RunStarted()) return false;
+#if TURBO
+    TurboWatchLog_Step("Calling SpawnPlayer");
+#endif
     rules.SpawnPlayer(p, 0, int(rules.Now) + int(delayMs));
+#if TURBO
+    TurboWatchLog_Step("SpawnPlayer returned");
+#endif
     return true;
 }
 

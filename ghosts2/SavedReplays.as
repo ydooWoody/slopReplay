@@ -281,10 +281,6 @@ void DrawSavedReplaysTab() {
     if (filterChanged || g_savedMapUid != mapUid) SavedReplays_Filter(mapUid);
     UI::Text(g_savedMapMatches + (g_savedMapMatches == 1 ? " replay file for this map" : " replay files for this map"));
     AddSimpleTooltip("Add another library under Loading settings to include saves outside the main replay folder.");
-#if TURBO
-    if (!IO::FileExists(IO::FromStorageFolder("turbo-saved-replays.json")))
-        UI::TextWrapped("Start the bundled ReplayInputs helper to load saved ghosts in Turbo.");
-#endif
     if (g_savedVisible.IsEmpty()) return;
     bool rebuildLines = false;
     float listHeight = Math::Clamp(UI::GetContentRegionAvail().y, 75.0f, 240.0f);

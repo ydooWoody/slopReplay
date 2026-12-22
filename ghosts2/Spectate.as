@@ -10,7 +10,14 @@ uint g_specQueuedAt;
 int g_specQueuedSeek = -1;
 #if TURBO
 uint g_specQueueRaceTime;
+uint64 g_specQueueLastTickAt;
 uint g_specQueueMobil;
+int g_specQueuePlayerStart;
+uint64 g_specQueueRecord;
+uint64 g_specQueueGhostNod;
+uint64 g_specQueueMobilReadyAt;
+uint64 g_specAttachedAt;
+const uint TurboWatchVehicleSettleMs = 250;
 #endif
 uint g_spectateCameraType = 0;
 uint g_spectateFollowCam = 1;
@@ -83,6 +90,12 @@ uint g_specPrevTurboCam = 0;
 
 
 void Spectate_Queue(PluginGhost@ ghost) {
+#if TURBO
+    if (TurboWatchLog_Active() && ghost !is null) {
+        TurboWatchLog_Step("Watch requested | map: " + CurrentMapUid() + " | instance: " + ghost.instId
+            + " | finish ms: " + ghost.raceTime + " | native ghost: " + ghost.adopted + " | in race: " + ghost.inRace);
+    }
+#endif
     if (ghost is null || ghost.gaveUp) return;
 #if TURBO
     if (ghost.engine && TimeCtl_GhostTime(ghost) < 0) {
@@ -107,7 +120,10 @@ void Spectate_Queue(PluginGhost@ ghost) {
     g_specQueuedAt = Time::Now;
 #if TURBO
     g_specQueueRaceTime = RaceNow();
+    g_specQueueLastTickAt = Time::Now;
     g_specQueueMobil = 0;
+    g_specQueueMobilReadyAt = 0;
+    TurboWatchLog_Queue(ghost);
 #endif
 }
 
@@ -140,26 +156,98 @@ void Spectate_RestartQueued() {
 }
 
 void Spectate_UpdateQueue() {
+#if TURBO
+    // Give Up and target changes can keep the same map and ghosts while tearing down the live run.
+    // Release control before the clock and camera updates can write into the preview.
+    if (g_specActive && !Race_RunStarted() && !CountdownReview_Active()) {
+        auto ghost = Ghosts_FindByInstId(g_specInstId);
+        TurboWatchLog_Step("Live run ended during Watch; releasing control before the preview");
+        TimeCtl_ReleaseAll();
+        // The game owns the new UI sequence and camera selection. Clear only our bindings.
+        Spectate_Reset();
+        if (ghost !is null && ghost.inRace && !ghost.gaveUp) Spectate_Queue(ghost);
+        return;
+    }
+#endif
     if (g_specQueued is null) return;
+#if TURBO
+    TurboWatchLog_Once("Processing follow queue");
+#endif
     if (CurrentMapUid() != g_specQueuedMap || g_scrubGhost !is g_specQueued || g_specQueued.gaveUp) {
         @g_specQueued = null;
         return;
     }
-    if (!g_specQueued.inRace || InGameMenuOpen() || CamTarget_WhyNotReady().Length > 0 || UiAll() is null) return;
+    if (!g_specQueued.inRace || InGameMenuOpen() || CamTarget_WhyNotReady().Length > 0 || UiAll() is null
+#if TURBO
+        || (!Race_RunStarted() && !CountdownReview_Active())
+#endif
+    ) {
+#if TURBO
+        g_specQueueMobilReadyAt = 0;
+        TurboWatchLog_Once("Waiting for active ghost, race UI, and camera outside the pause menu");
+#endif
+        return;
+    }
 #if MP4 || TURBO
     // The title can replace the PB's playback record during the countdown.
     // Attach after the normal spawn has settled, or during explicit frozen-start review.
-    if (!CountdownReview_Active() && (Spectate_CountdownActive() || g_spawnForAddAt != 0)) return;
-#endif
-    if (TimeCtl_Available() && TimeCtl_GhostTime(g_specQueued) < 0) return;
+    if (!CountdownReview_Active() && (Spectate_CountdownActive() || g_spawnForAddAt != 0)) {
 #if TURBO
+        g_specQueueMobilReadyAt = 0;
+        TurboWatchLog_Once("Waiting for countdown or pending spawn");
+#endif
+        return;
+    }
+#endif
+    if (TimeCtl_Available() && TimeCtl_GhostTime(g_specQueued) < 0) {
+#if TURBO
+        g_specQueueMobilReadyAt = 0;
+        TurboWatchLog_Once("Waiting for engine playback time");
+#endif
+        return;
+    }
+#if TURBO
+    if (!TurboPlaybackReadyForControl()) {
+        g_specQueueMobilReadyAt = 0;
+        TurboWatchLog_Once("Waiting for spawned player and countdown");
+        return;
+    }
     // The campaign pause menu is not always reported to the script API.
     // Wait for a race tick before switching to the ghost camera.
     uint raceTime = RaceNow();
     if (raceTime == g_specQueueRaceTime) return;
+    // A stalled game clock can outlast the wall-clock settle period.
+    if (raceTime < g_specQueueRaceTime || Time::Now - g_specQueueLastTickAt >= TurboWatchVehicleSettleMs)
+        g_specQueueMobilReadyAt = 0;
     g_specQueueRaceTime = raceTime;
+    g_specQueueLastTickAt = Time::Now;
+    auto player = LocalPlayer();
+    GhostSlot slot;
+    if (player is null || !TimeCtl_Resolve(g_specQueued, slot) || !slot.started || slot.ghostNod == 0) {
+        g_specQueueMobilReadyAt = 0;
+        TurboWatchLog_Once("Waiting for a started ghost playback record");
+        return;
+    }
+    int playerStart = player.RaceStartTime;
+    uint mobil = TurboGhostMobilId(g_specQueued.instId);
+    if (g_specQueueMobilReadyAt == 0 || mobil != g_specQueueMobil || playerStart != g_specQueuePlayerStart
+        || slot.rec != g_specQueueRecord || slot.ghostNod != g_specQueueGhostNod) {
+        g_specQueueMobil = mobil;
+        g_specQueuePlayerStart = playerStart;
+        g_specQueueRecord = slot.rec;
+        g_specQueueGhostNod = slot.ghostNod;
+        g_specQueueMobilReadyAt = Time::Now + TurboWatchVehicleSettleMs;
+        if (TurboWatchLog_Active())
+            TurboWatchLog_Step("Waiting for playback identity to settle | instance: " + slot.instId
+                + " | record: " + Text::FormatPointer(slot.rec) + " | mobil: " + mobil + " | start: " + playerStart);
+        return;
+    }
+    if (Time::Now < g_specQueueMobilReadyAt) return;
 #endif
     if (Spectate_AtFinish(g_specQueued)) {
+#if TURBO
+        TurboWatchLog_Once("Ghost at finish; attempting rewind");
+#endif
         // The race may still have the record after the camera target has disappeared.
         // Try the existing clock first so watching a finished run need not restart yours.
         if (g_specRewindAt == 0 && TimeCtl_Seek(g_specQueued, 0)) {
@@ -170,21 +258,22 @@ void Spectate_UpdateQueue() {
     }
     if (!CamTarget_GhostHasVis(g_specQueued)) return;
 #if TURBO
+    if (mobil == 0) return;
     // A title-owned ghost can be anywhere in the lap when Watch is clicked.
     // Start it from the first frame before attaching a new camera, unless
     // the viewer already placed the ghost at a specific playback position.
-    if (g_specQueued.adopted && !g_specQueued.Controlled() && g_specRewindAt == 0
-        && TimeCtl_EngineGhostTime(g_specQueued) > 1000 && TimeCtl_Seek(g_specQueued, 0)) {
-        g_specRewindAt = Time::Now;
-        return;
+    if (TimeCtl_Available() && g_specQueued.adopted && !g_specQueued.Controlled() && g_specRewindAt == 0
+        && TimeCtl_EngineGhostTime(g_specQueued) > 1000) {
+        TurboWatchLog_Once("Requesting rewind before camera attachment");
+        if (TimeCtl_Seek(g_specQueued, 0)) {
+            g_specRewindAt = Time::Now;
+            TurboWatchLog_Step("Rewind accepted");
+            return;
+        }
     }
-    uint mobil = TurboGhostMobilId(g_specQueued.instId);
-    if (mobil == 0 || mobil != g_specQueueMobil) {
-        g_specQueueMobil = mobil;
-        return;
-    }
+    TurboWatchLog_Step("Vehicle ready | mobil ID: " + mobil);
 #endif
-    Spectate_Start(g_specQueued.instId);
+    Spectate_Attach(g_specQueued.instId);
 }
 
 string Spectate_QueuedHint() {
@@ -219,6 +308,23 @@ bool Spectate_HoldChallengeFinish(PluginGhost@ pg) {
 
 bool Spectate_Start(uint instId) {
     if (instId == 0) return false;
+#if TURBO
+    auto ghost = Ghosts_FindByInstId(instId);
+    if (ghost is null || ghost.gaveUp) return false;
+    if (g_specActive && g_specInstId == instId) return true;
+    Spectate_Queue(ghost);
+    return g_specQueued is ghost;
+#else
+    return Spectate_Attach(instId);
+#endif
+}
+
+bool Spectate_Attach(uint instId) {
+    if (instId == 0) return false;
+#if TURBO
+    TurboWatchLog_BeginFollow();
+    TurboWatchLog_Step("Spectate start | instance: " + instId + " | camera: " + g_turboSpectateCam);
+#endif
     auto pg = Ghosts_FindByInstId(instId);
     if (S_CameraHook && pg !is null && pg.inRace && !Race_RunStarted() && !CamTarget_GhostHasVis(pg)) {
         Spectate_Queue(pg);
@@ -265,14 +371,23 @@ bool Spectate_Start(uint instId) {
 #endif
     if (S_SpectateForceSpectator) ui.ForceSpectator = true;
 #endif
+#if TURBO
+    TurboWatchLog_Step("Applying spectator UI sequence | EndRound: " + S_SpectateEndRoundSequence);
+#endif
     if (S_SpectateEndRoundSequence) ui.UISequence = CGamePlaygroundUIConfig::EUISequence::EndRound;
 
     // Classic race, and all of Turbo: the UI config target is ignored by (or absent from) the camera, so the
     // camera override is what actually aims it.
     CamTarget_Set(instId);
+#if TURBO
+    TurboWatchLog_Step("Camera target requested");
+#endif
 
     g_specActive = true;
     g_specInstId = instId;
+#if TURBO
+    g_specAttachedAt = Time::Now;
+#endif
     int queuedSeek = pg is g_specQueued ? g_specQueuedSeek : -1;
     @g_specQueued = null;
     g_specQueuedSeek = -1;
@@ -282,10 +397,12 @@ bool Spectate_Start(uint instId) {
     // and it also makes this ghost the lock leader, so a seek moves what you can see.
     Scrubber_Open(pg);
     if (queuedSeek >= 0) {
-        if (g_scrubDragging) Ctl_SetPaused(pg, true);
         Ctl_Seek(pg, uint(queuedSeek));
     }
     if (g_status == "Restarting the run so the new ghost(s) start.") g_status = "";
+#if TURBO
+    TurboWatchLog_Step("Spectate start complete");
+#endif
     return true;
 }
 
@@ -373,7 +490,10 @@ void Spectate_StopEx(bool respawn, bool async = true) {
 #if TURBO
     TurboChase_Release();
     auto master = TurboCamsMaster();
-    if (master !is null && g_specPrevTurboCamSaved) master.CurrentCam = g_specPrevTurboCam;
+    if (master !is null && g_specPrevTurboCamSaved && g_specPrevTurboCam < master.ManagedCams.Length
+        && master.ManagedCams[g_specPrevTurboCam] !is null && master.CurrentCam != g_specPrevTurboCam)
+        master.CurrentCam = g_specPrevTurboCam;
+    if (wasSpectating) TurboWatchLog_Step("Stopped spectating | instance: " + g_specInstId);
     g_specPrevTurboCamSaved = false;
 #endif
     Spectate_Reset();

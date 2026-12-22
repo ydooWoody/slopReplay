@@ -141,7 +141,7 @@ bool S_DrivingHudRpm = true;
 [Setting category="Driving HUD" name="Show RPM bar"]
 bool S_DrivingHudRpmBar = true;
 [Setting category="Driving HUD" name="Show wheel slip" description="Shows slip at each wheel. Replay values are estimated from wheel rotation and forward speed when available."]
-bool S_DrivingHudWheelSlip = false;
+bool S_DrivingHudWheelSlip = true;
 [Setting category="Driving HUD" name="Show input source"]
 bool S_DrivingHudSource = true;
 [Setting category="Driving HUD" name="Show steering spikes" description="Show the recorded analog steering spike rate in the HUD and replay Details."]
@@ -150,7 +150,7 @@ bool S_DrivingHudSpikes = true;
 [Setting category="Driving HUD" name="Color spike rate" description="Shade the spike count from neutral through amber and red as spikes per second increase."]
 bool S_DrivingHudSpikeColors = false;
 [Setting category="Driving HUD" name="Show effect pop-ups" description="Show active driving effects and recorded Turbo boosts beneath the input display."]
-bool S_DrivingHudEffects = false;
+bool S_DrivingHudEffects = true;
 [Setting category="Driving HUD" name="Drag HUD with mouse" description="With the Openplanet overlay open (F3), grab the input arrows or telemetry panel to move the HUD."]
 bool S_DrivingHudMouseDrag = true;
 [Setting category="Driving HUD" name="Allow overlap with the timeline" description="Keep the input HUD where you placed it even when the replay timeline is in the same area."]

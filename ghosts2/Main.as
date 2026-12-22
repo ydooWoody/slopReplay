@@ -16,6 +16,11 @@ void Main() {
 }
 
 void Update(float dt) {
+    TimeCtl_BeginFrame();
+#if TURBO
+    bool logUpdate = TurboWatchLog_Update(dt);
+    if (logUpdate) TurboWatchLog_Step("Update | before race, ghost registry, and follow queue");
+#endif
     Spectate_SyncDefaultCameras();
 #if MP4 || TURBO
     CountdownReview_Update();
@@ -23,20 +28,37 @@ void Update(float dt) {
     Ghosts_Update();
     GhostNames_Update();
     Spectate_UpdateQueue();
+#if TURBO
+    if (logUpdate) TurboWatchLog_Step("Update | before auto-load and playback clock");
+#endif
     AutoLoad_Update();
     TimeCtl_Update(dt);
+#if TURBO
+    if (logUpdate) TurboWatchLog_Step("Update | before analysis and gear capture");
+#endif
 #if MP4 || TURBO
     Analysis_UpdateLoop();
     GearCapture_Update();
 #endif
+#if TURBO
+    if (logUpdate) TurboWatchLog_Step("Update | before camera");
+#endif
     CamTarget_Update();
     UpdateCheck_Update();
+#if TURBO
+    if (logUpdate) TurboWatchLog_Step("Update | complete");
+    TurboWatchLog_AfterUpdate();
+#endif
 }
 
 void OnDestroyed() { Cleanup(); }
 void OnDisabled() { Cleanup(); }
 
 void Cleanup() {
+#if TURBO
+    TurboWatchLog_Once("Plugin shutdown entered");
+    TurboReplayTransport_Stop();
+#endif
     Scrubber_Close();
     GhostNames_Restore();
     TimeCtl_RemoveHook();
@@ -67,9 +89,20 @@ int TabFlags(const string &in name) { return g_selectTab == name ? UI::TabItemFl
 // The scrubber draws from Render(), not RenderInterface(): it has to stay on screen while the Openplanet
 // overlay is hidden (that is when you are actually driving). Its buttons only take clicks with the overlay up.
 void Render() {
+#if TURBO
+    bool logFrame = g_specActive && turboWatchLogFollowing && TurboWatchLog_Active()
+        && turboWatchLogFrames < TurboWatchLogDetailedFrames;
+    if (logFrame) TurboWatchLog_Step("Render " + (++turboWatchLogFrames) + " | before scrubber");
+#endif
     DrawScrubberWindow();
+#if TURBO
+    if (logFrame) TurboWatchLog_Step("Render " + turboWatchLogFrames + " | before input HUD");
+#endif
 #if MP4 || TURBO
     DrawDrivingHud();
+#endif
+#if TURBO
+    if (logFrame) TurboWatchLog_Step("Render " + turboWatchLogFrames + " | complete");
 #endif
 }
 
@@ -122,6 +155,9 @@ void DrawDebugTab() {
         UI::TextWrapped("Title: " + scriptApi.LoadedTitle.TitleId);
 #endif
     UI::Text("Login: " + GetLocalLogin() + "  \\$888user id " + LocalUserId().Value);
+#if TURBO
+    TurboWatchLog_Draw();
+#endif
 #if MP4 || TURBO
     GearCapture_Draw();
     auto dashboard = Meta::GetPluginFromSiteID(103);

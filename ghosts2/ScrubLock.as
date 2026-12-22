@@ -85,8 +85,10 @@ void Ctl_SetPaused(PluginGhost@ pg, bool paused) {
 
 void Ctl_Seek(PluginGhost@ pg, uint ms) {
     if (pg !is null && pg is g_specQueued) {
+        // Camera follow can still be waiting even when the playback record is live.
+        // Keep the target for a possible respawn, but let the existing ghost seek now.
         g_specQueuedSeek = int(Math::Min(ms, uint(0x7fffffff)));
-        return;
+        if (TimeCtl_GhostTime(pg) < 0) return;
     }
     // Seeking is a deliberate review action. Open the full range on supported
     // solo builds even when the Details section was never opened.

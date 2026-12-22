@@ -146,49 +146,71 @@ void OfficialBoard_Fetch(const string &in uid) {
 }
 
 string OfficialReplay_Path(LbEntry@ row, const string &in uid) {
-    return IO::FromUserGameFolder("Replays/slopReplay Official/" + uid + "/"
-        + Crypto::MD5(OfficialBoard_Title() + "|" + row.login + "|" + row.score + "|" + row.fileName) + ".Replay.Gbx");
+    return "slopReplay Official/" + uid + "/"
+        + Crypto::MD5(OfficialBoard_Title() + "|" + row.login + "|" + row.score + "|" + row.fileName) + ".Replay.Gbx";
 }
 
-void OfficialReplay_Open(LbEntry@ row, const string &in uid, const string &in path) {
+void OfficialReplay_Open(LbEntry@ row, const string &in uid) {
+    string replayName = OfficialReplay_Path(row, uid);
+    string path = IO::FromUserGameFolder("Replays/" + replayName);
     auto header = IO::FileExists(path) ? SavedReplays_ReadHeader(path) : null;
-    if (header is null || header.mapUid != uid) {
-        if (Time::Now < officialDownloadRetryAt || row.url.Length == 0) return;
-        officialDownloadRetryAt = Time::Now + 2000;
-        SetStatus("Downloading the official replay for #" + row.rank + " ...");
-        auto request = Net::HttpRequest();
-        request.Url = row.url;
-        request.Redirect = false;
-        request.Headers["User-Agent"] = "slopReplay/" + PluginVersion + " (Openplanet plugin)";
-        request.Start();
-        const uint maxBytes = 32 * 1024 * 1024;
-        uint64 deadline = Time::Now + 15000;
-        while (!request.Finished() && LoadStillWanted() && OfficialBoard_OnMap(uid) && Time::Now < deadline
-            && ReplayDownloadWithinLimit(request, maxBytes)) yield();
-        if (!request.Finished()) request.Cancel();
-        if (!LoadStillWanted() || !OfficialBoard_OnMap(uid)) return;
-        if (request.ResponseCode() != 200 || !ReplayDownloadWithinLimit(request, maxBytes)) {
-            int status = request.ResponseCode();
-            bool serverBusy = status == 403 || status == 429 || status == 503;
-            officialDownloadRetryAt = Time::Now + (serverBusy ? 900000 : 60000);
-            SetStatus(serverBusy ? "Official replay download unavailable. Try again in 15 minutes or use ManiaExchange."
-                : "Official replay download unavailable. Try again in a minute or use ManiaExchange.", true, true);
-            return;
-        }
-        IO::CreateFolder(ParentDir(path));
-        string staging = path + ".partial";
-        request.SaveToFile(staging);
-        @header = SavedReplays_ReadHeader(staging);
-        if (header is null || header.mapUid != uid) {
-            IO::Delete(staging);
-            officialDownloadRetryAt = Time::Now + 60000;
-            SetStatus("The official file was not a replay for this map. Try ManiaExchange.", true, true);
-            return;
-        }
-        if (IO::FileExists(path)) IO::Delete(path);
-        IO::Move(staging, path);
+    if (header !is null && header.mapUid == uid) {
+        LoadReplayInner(path, true, row.score);
+        return;
     }
-    LoadReplayInner(path, true, row.score);
+    if (Time::Now < officialDownloadRetryAt || row.url.Length == 0) return;
+    auto rules = CurrentRules();
+    auto map = CurrentMap();
+    if (rules is null || rules.DataFileMgr is null || map is null) {
+        SetStatus("Wait for the map to load before watching an official record.", true, true);
+        return;
+    }
+    auto dfm = rules.DataFileMgr;
+    // Despite the filename in the record list, Nadeo serves a standalone ghost.
+    // Use the same game API as the normal leaderboard, then save a replay locally.
+    string ghostName = "Replays/" + replayName.SubStr(0, replayName.Length - ".Replay.Gbx".Length) + ".Ghost.Gbx";
+    IO::CreateFolder(ParentDir(path));
+    officialDownloadRetryAt = Time::Now + 10000;
+    SetStatus("Downloading the official ghost for #" + row.rank + " ...");
+    auto download = dfm.Ghost_Download(wstring(ghostName), row.url);
+    if (download is null) {
+        SetStatus("Could not start the official ghost download.", true, true);
+        return;
+    }
+    uint64 deadline = Time::Now + 15000;
+    while (download.IsProcessing && LoadStillWanted() && OfficialBoard_OnMap(uid) && Time::Now < deadline) yield();
+    CGameGhostScript@ ghost;
+    if (download.IsProcessing) download.Cancel();
+    else if (download.HasSucceeded) @ghost = download.Ghost;
+    bool wanted = LoadStillWanted() && OfficialBoard_OnMap(uid);
+    bool matched = wanted && ghost !is null && ScriptGhostTime(ghost) == row.score;
+    PluginGhost@ added = matched ? Ghosts_Add(ghost, path) : null;
+    dfm.TaskResult_Release(download.Id);
+    if (!wanted) return;
+    if (!matched) {
+        officialDownloadRetryAt = Time::Now + 900000;
+        SetStatus("Official ghost unavailable. Try again in 15 minutes or use ManiaExchange.", true, true);
+        return;
+    }
+    if (added is null) {
+        SetStatus("Could not add the official ghost" + AddRejectedWhy(), true, true);
+        return;
+    }
+
+    if (!IO::FileExists(path)) {
+        auto save = dfm.Replay_Save(wstring(replayName), map, added.ghost);
+        if (save !is null) {
+            deadline = Time::Now + 8000;
+            while (save.IsProcessing && LoadStillWanted() && OfficialBoard_OnMap(uid) && Time::Now < deadline) yield();
+            if (save.IsProcessing) save.Cancel();
+            dfm.TaskResult_Release(save.Id);
+        }
+    }
+    if (!LoadStillWanted() || !OfficialBoard_OnMap(uid)) return;
+    @header = IO::FileExists(path) ? SavedReplays_ReadHeader(path) : null;
+    if (header !is null && header.mapUid == uid) BindSavedReplayInputs(added, path, LegacySavedReplayToken(path));
+    Spectate_Queue(added);
+    SetStatus("Added official #" + row.rank + " (" + FormatTime(row.score) + ").", true);
 }
 
 void OfficialReplay_Watch(const string &in selection) {
@@ -197,7 +219,7 @@ void OfficialReplay_Watch(const string &in selection) {
         string uid = g_loadForMapUid;
         if (officialMapUid == uid && index < officialEntries.Length && OfficialBoard_OnMap(uid)) {
             auto row = officialEntries[index];
-            OfficialReplay_Open(row, uid, OfficialReplay_Path(row, uid));
+            OfficialReplay_Open(row, uid);
         }
     } catch { SetStatus("Could not open the official replay.", true, true); }
     LoadEnd();

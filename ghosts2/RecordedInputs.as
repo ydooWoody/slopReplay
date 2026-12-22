@@ -8,6 +8,7 @@ PluginGhost@ recordedRecoveryGhost;
 uint recordedRecoveryEpoch;
 uint recordedInputRevision;
 PluginGhost@ leaderboardInputJob;
+PluginGhost@ standaloneInputJob;
 // Keep decoded streams for a few recently used ghosts. The replay and its
 // decoded files stay on disk, so revisiting a ghost needs no network request.
 const uint RecordedInputsCacheCapacity = 3;
@@ -22,6 +23,13 @@ void RecordedInputs_Release(PluginGhost@ ghost) {
     if (index < 0) return;
     @ghost.recordedLeaderboardRuns = null;
     @ghost.recordedRecoveredRun = null;
+    @ghost.standaloneInputRun = null;
+    ghost.standaloneInputTried = false;
+    ghost.standaloneInputNextCheck = 0;
+#if TURBO
+    @ghost.recordedNativeRuns = null;
+    ghost.recordedNativeNextCheck = 0;
+#endif
     ghost.recordedLeaderboardNextCheck = 0;
     ghost.recordedRecoveryNextCheck = 0;
     recordedInputCache.RemoveAt(uint(index));
@@ -52,8 +60,8 @@ bool ValidRecordedMapUid(const string &in uid) {
     return true;
 }
 
-string QueueSavedReplayFile(const string &in path, const string &in replayUid = "") {
-    string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
+string LegacySavedReplayToken(const string &in path) {
+    string uid = CurrentMapUid();
     if (!ValidRecordedMapUid(uid)) return "";
     try {
         string identity = path + "|" + IO::FileModifiedTime(path);
@@ -61,33 +69,17 @@ string QueueSavedReplayFile(const string &in path, const string &in replayUid = 
         bool hasCapture = IO::FileExists(capture);
         if (hasCapture) identity += "|gear:" + IO::FileModifiedTime(capture);
         string token = "saved-" + Crypto::MD5(identity);
-        string folder = IO::FromStorageFolder("incoming-replays/" + uid);
-        string target = folder + "/" + token + ".Replay.Gbx";
-        if (!IO::FileExists(target)) {
-            IO::CreateFolder(folder);
-            if (hasCapture) {
-                try {
-                    IO::File sidecar(capture, IO::FileMode::Read);
-                    if (sidecar.Size() <= 524288 && !IO::FileExists(target + ".gear.json"))
-                        IO::Copy(capture, target + ".gear.json");
-                } catch {
-                    warn("slopReplay++: unable to stage the replay's gear sidecar");
-                }
-            }
-            IO::Copy(path, target + ".partial");
-            IO::Move(target + ".partial", target);
-        }
         return token;
     } catch {
-        warn("slopReplay++: unable to queue the saved replay for input decoding");
+        warn("slopReplay++: unable to identify the saved replay");
     }
     return "";
 }
 
-void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token, const string &in replayUid = "") {
+void BindSavedReplayInputs(PluginGhost@ ghost, const string &in path, const string &in token) {
+    ghost.standaloneInputSource = path;
     if (token.Length == 0) return;
-    string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
-    string cache = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
+    string cache = IO::FromStorageFolder("leaderboard-inputs/" + CurrentMapUid() + "/" + token + ".json");
     if (ghost.recordedLeaderboardPath == cache) return;
     @ghost.recordedLeaderboardRuns = null;
     ghost.recordedLeaderboardNextCheck = 0;
@@ -95,75 +87,40 @@ void BindSavedReplayInputs(PluginGhost@ ghost, const string &in token, const str
 }
 
 #if TURBO
-void QueueTurboNativeGhostInputs(PluginGhost@ ghost, const string &in uid) {
-    if (ghost.ctn is null || !ghost.adopted || ghost.nativeMedal || ghost.raceTime == 0) return;
-    string login = ghost.ctn.GhostLogin;
-    uint duration = ghost.ctn.EventsDuration;
+void BindLegacyTurboInputCache(PluginGhost@ ghost, const string &in uid) {
+    if (ghost.nativeMedal || ghost.raceTime == 0) return;
+    string login = ghost.ghostLogin;
+    uint duration = ghost.nativeInputDuration;
     if (login.Length == 0 || duration == 0) return;
-    string context = ghost.ctn.RecordingContext;
     auto request = Json::Object();
     request["login"] = login;
     request["timeMs"] = ghost.raceTime;
     request["eventsDurationMs"] = duration;
-    request["recordingContext"] = context;
-    string payload = Json::Write(request);
-    string token = "native-" + Crypto::MD5(payload);
-    string folder = IO::FromStorageFolder("incoming-replays/" + uid);
-    string path = folder + "/" + token + ".json";
-    string output = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
-    try {
-        if (!IO::FileExists(output) && !IO::FileExists(path)) {
-            IO::CreateFolder(folder);
-            {
-                IO::File file(path + ".tmp", IO::FileMode::Write);
-                file.WriteLine(payload);
+    request["recordingContext"] = ghost.nativeInputContext;
+    // A new cache key retries older misses without deleting any files.
+    request["cacheRecoveryVersion"] = 2;
+    string token = "native-" + Crypto::MD5(Json::Write(request));
+    ghost.recordedNativePath = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
+}
+
+Json::Value@ ReadTurboNativeInputs(PluginGhost@ ghost) {
+    if (ghost.recordedNativePath.Length == 0) return null;
+    if (ghost.recordedNativeRuns is null && Time::Now >= ghost.recordedNativeNextCheck) {
+        ghost.recordedNativeNextCheck = Time::Now + 1000;
+        if (IO::FileExists(ghost.recordedNativePath)) {
+            try {
+                @ghost.recordedNativeRuns = Json::FromFile(ghost.recordedNativePath);
+                RecordedInputs_Remember(ghost);
+                recordedInputRevision++;
+            } catch {
+                ghost.recordedNativeNextCheck = Time::Now + 5000;
+                warn("slopReplay++: unable to read cached Turbo inputs");
             }
-            IO::Move(path + ".tmp", path);
         }
-        BindSavedReplayInputs(ghost, token, uid);
-    } catch {
-        warn("slopReplay++: unable to queue the watched Turbo ghost for input recovery");
     }
+    return MatchRecordedRun(ghost, ghost.recordedNativeRuns);
 }
 
-uint SavedReplay_CapturedDuration(const string &in token, const string &in uid, const string &in nickname) {
-    string mapUid = uid.Length > 0 ? uid : CurrentMapUid();
-    string cache = IO::FromStorageFolder("leaderboard-inputs/" + mapUid + "/" + token + ".json");
-    uint64 until = Time::Now + 2200;
-    while (!IO::FileExists(cache) && LoadStillWanted() && Time::Now < until) yield();
-    if (!LoadStillWanted() || !IO::FileExists(cache)) return 0;
-    try {
-        auto runs = Json::FromFile(cache);
-        if (runs.GetType() != Json::Type::Array || runs.Length != 1) return 0;
-        auto run = runs[0];
-        if ((run.HasKey("capturedGears") || (run.HasKey("unfinished") && bool(run["unfinished"])))
-            && RecordedDriverName(string(run["nickname"])) == RecordedDriverName(nickname))
-            return uint(run["timeMs"]);
-    } catch {}
-    return 0;
-}
-
-string TurboSavedReplayUrl(const string &in token, const string &in replayUid = "", bool requireStm009 = false) {
-    string manifest = IO::FromStorageFolder("turbo-saved-replays.json");
-    if (!IO::FileExists(manifest)) return "";
-    try {
-        auto data = Json::FromFile(manifest);
-        if (requireStm009 && (!data.HasKey("stm009") || !bool(data["stm009"]))) return "";
-        string address = string(data["address"]);
-        const string local = "http://127.0.0.1:";
-        if (!address.StartsWith(local)) return "";
-        auto parts = address.SubStr(local.Length).Split("/");
-        if (parts.Length != 3 || parts[0].Length == 0 || parts[0].Length > 5
-            || parts[1].Length != 32 || parts[2].Length > 0 || !ValidRecordedMapUid(parts[1])) return "";
-        for (uint i = 0; i < parts[0].Length; i++) {
-            if (parts[0][i] < 48 || parts[0][i] > 57) return "";
-        }
-        string uid = replayUid.Length > 0 ? replayUid : CurrentMapUid();
-        return ":Url:" + address + uid + "/" + token + ".Ghost.Gbx";
-    } catch {
-        return "";
-    }
-}
 #endif
 
 void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, const string &in login) {
@@ -172,8 +129,9 @@ void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, co
     if (!ValidRecordedMapUid(uid)) return;
     string downloadUrl = url;
 #if TURBO
-    // Friends records carry <record id>:Url:<download URL> for GhostRetrieve.
-    if (url.Length > 41 && url.SubStr(36, 5) == ":Url:") downloadUrl = url.SubStr(41);
+    // Friends records can wrap the download URL in an opaque game record identifier.
+    int wrappedUrl = url.IndexOf(":Url:");
+    if (wrappedUrl >= 0) downloadUrl = url.SubStr(uint(wrappedUrl + 5));
 #endif
     if (!(downloadUrl.StartsWith("https://") || downloadUrl.StartsWith("http://"))) return;
 
@@ -181,6 +139,7 @@ void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, co
     string token = Crypto::MD5(downloadUrl);
     string folder = IO::FromStorageFolder("incoming-replays/" + uid);
     string target = folder + "/" + token + ".Replay.Gbx";
+    ghost.standaloneInputSource = target;
     ghost.recordedLeaderboardLogin = login;
     ghost.recordedLeaderboardPath = IO::FromStorageFolder("leaderboard-inputs/" + uid + "/" + token + ".json");
     if (IO::FileExists(ghost.recordedLeaderboardPath) || IO::FileExists(target)) return;
@@ -201,7 +160,10 @@ void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, co
     }
     try {
         IO::CreateFolder(folder);
-        request.SaveToFile(target + ".partial");
+        if (!ReplaySaveDownload(request, target + ".partial", ReplayGbxMaxBytes)) {
+            IO::Delete(target + ".partial");
+            return;
+        }
         IO::Move(target + ".partial", target);
     } catch {
         warn("slopReplay++: unable to cache the leaderboard replay");
@@ -235,6 +197,51 @@ void RecordedInputs_ResetMap(const string &in mapUid) {
     recordedLocalModified = -1;
     recordedRecoveryEpoch++;
     recordedInputRevision++;
+}
+
+void RecordedInputs_ReadStandalone() {
+    auto ghost = standaloneInputJob;
+    string mapUid = CurrentMapUid();
+    try {
+        string path = ghost.standaloneInputSource;
+        Json::Value@ run;
+#if TURBO
+        if (path.Length == 0) @run = ReplayGbx_ReadTurboCache(ghost, mapUid);
+        else
+#endif
+        {
+            auto body = ReplayGbx_ReadBody(path);
+            @run = ReplayGbx_ReadRun(body, ghost.raceTime, null, path, mapUid);
+        }
+        if (run !is null && CurrentMapUid() == mapUid && ghost.standaloneInputSource == path) {
+            trace("Decoded recorded controls from GBX | finish ms " + ghost.raceTime + " | events " + run["inputs"].Length);
+            @ghost.standaloneInputRun = run;
+            RecordedInputs_Remember(ghost);
+            recordedInputRevision++;
+        }
+    } catch {
+        warn("slopReplay++: could not decode recorded controls in the replay");
+    }
+    @standaloneInputJob = null;
+}
+
+Json::Value@ RecordedInputs_GetStandalone(PluginGhost@ ghost, bool allowRecovery) {
+    if (ghost.standaloneInputRun !is null) return ghost.standaloneInputRun;
+    bool seekNative = false;
+#if TURBO
+    seekNative = ghost.standaloneInputSource.Length == 0 && g_specActive && ghost.instId == g_specInstId
+        && ghost.nativeInputDuration > 0 && ghost.ghostLogin.Length > 0 && !ghost.nativeMedal;
+#endif
+    if (allowRecovery && standaloneInputJob is null && !ghost.standaloneInputTried
+        && (seekNative || ghost.standaloneInputSource.Length > 0) && Time::Now >= ghost.standaloneInputNextCheck) {
+        ghost.standaloneInputNextCheck = Time::Now + 1000;
+        if (seekNative || IO::FileExists(ghost.standaloneInputSource)) {
+            ghost.standaloneInputTried = true;
+            @standaloneInputJob = ghost;
+            startnew(CoroutineFunc(RecordedInputs_ReadStandalone));
+        }
+    }
+    return null;
 }
 
 // A ghost the game loaded has no replay URL to key into the decoded cache.
@@ -281,6 +288,10 @@ Json::Value@ FindRecordedInputRun(PluginGhost@ ghost, bool allowRecovery = true)
     if (!ValidRecordedMapUid(mapUid)) return null;
     if (mapUid != recordedInputsMap) RecordedInputs_ResetMap(mapUid);
     ghost.recordedCacheAccess = Time::Now;
+    // Decode the selected file before considering legacy input caches. Older
+    // caches can have inputs but omit vehicle telemetry or captured gears.
+    auto standalone = RecordedInputs_GetStandalone(ghost, allowRecovery);
+    if (standalone !is null) return standalone;
     if (ghost.recordedLeaderboardPath.Length > 0) {
         if (ghost.recordedLeaderboardRuns is null && Time::Now >= ghost.recordedLeaderboardNextCheck) {
             ghost.recordedLeaderboardNextCheck = Time::Now + 1000;
@@ -324,6 +335,20 @@ Json::Value@ FindRecordedInputRun(PluginGhost@ ghost, bool allowRecovery = true)
     }
     auto local = MatchRecordedRun(ghost, recordedInputRuns);
     if (local !is null) return local;
+#if TURBO
+    if (allowRecovery && g_specActive && g_specInstId == ghost.instId) {
+        // A leaderboard-added ghost may need one update for the race registry
+        // to snapshot its identity before the first HUD render.
+        if (ghost.leaderboardKey.Length > 0 && ghost.nativeInputDuration == 0
+            && Time::Now - g_specAttachedAt < 150) return null;
+        if (ghost.recordedNativePath.Length == 0 && ghost.nativeInputDuration > 0
+            && !ghost.nativeMedal && Time::Now >= ghost.recordedNativeNextCheck) {
+            BindLegacyTurboInputCache(ghost, mapUid);
+        }
+        auto cached = ReadTurboNativeInputs(ghost);
+        if (cached !is null) return cached;
+    }
+#endif
     if (allowRecovery && ghost.leaderboardInputUrl.Length > 0) {
         if (leaderboardInputJob is null) {
             @leaderboardInputJob = ghost;
@@ -331,13 +356,6 @@ Json::Value@ FindRecordedInputRun(PluginGhost@ ghost, bool allowRecovery = true)
         }
         return null;
     }
-#if TURBO
-    if (allowRecovery && ghost.recordedLeaderboardPath.Length == 0 && g_specActive && g_specInstId == ghost.instId
-        && Time::Now >= ghost.recordedNativeRetryAt) {
-        ghost.recordedNativeRetryAt = Time::Now + 60000;
-        QueueTurboNativeGhostInputs(ghost, mapUid);
-    }
-#endif
     if (!allowRecovery || ghost.recordedLeaderboardPath.Length > 0) return null;
     if (ghost.recordedRecoveredRun is null && recordedRecoveryGhost is null && Time::Now >= ghost.recordedRecoveryNextCheck) {
         @recordedRecoveryGhost = ghost;
@@ -366,7 +384,7 @@ int RecordedVehicleCutoff(Json::Value@ run) {
 Json::Value@ MatchRecordedRun(PluginGhost@ ghost, Json::Value@ runs, const string &in knownLogin = "", bool exactFile = false) {
     if (runs is null || runs.GetType() != Json::Type::Array) return null;
     string nickname = RecordedDriverName(ghost.nickname);
-    string login = knownLogin.Length > 0 ? knownLogin : (ghost.ctn is null ? "" : ghost.ctn.GhostLogin);
+    string login = knownLogin.Length > 0 ? knownLogin : ghost.ghostLogin;
     Json::Value@ match;
     for (uint i = 0; i < runs.Length; i++) {
         auto run = runs[i];

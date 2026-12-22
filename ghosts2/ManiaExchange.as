@@ -130,7 +130,9 @@ void Mx_FetchInner(const string &in uid) {
             g_mxStatus = "Could not look up this map on ManiaExchange.";
             return;
         }
-        auto maps = Json::Parse(mapRequest.String());
+        string response = mapRequest.String();
+        if (response.Length > MxApiLimit) return;
+        auto maps = Json::Parse(response);
         if (maps.GetType() != Json::Type::Object || !maps.HasKey("Results")
             || maps["Results"].GetType() != Json::Type::Array) {
             g_mxStatus = "ManiaExchange returned an unexpected map list.";
@@ -157,7 +159,9 @@ void Mx_FetchInner(const string &in uid) {
         g_mxStatus = "Could not fetch the ManiaExchange replays.";
         return;
     }
-    auto json = Json::Parse(request.String());
+    string response = request.String();
+    if (response.Length > MxApiLimit) return;
+    auto json = Json::Parse(response);
     if (json.GetType() != Json::Type::Object || !json.HasKey("Results")
         || json["Results"].GetType() != Json::Type::Array) {
         g_mxStatus = "ManiaExchange returned an unexpected replay list.";
@@ -197,7 +201,11 @@ void Mx_LoadInner(const string &in uid, const string &in id) {
         }
         IO::CreateFolder(folder);
         string staging = path + ".partial";
-        request.SaveToFile(staging);
+        if (!ReplaySaveDownload(request, staging, MxReplayLimit)) {
+            IO::Delete(staging);
+            SetStatus("That ManiaExchange replay is empty or too large.", true, true);
+            return;
+        }
         @header = SavedReplays_ReadHeader(staging);
         if (header is null || header.mapUid != uid) {
             IO::Delete(staging);

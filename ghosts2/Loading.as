@@ -205,14 +205,21 @@ void Load_ReplayFile(const string &in path, bool reviewSaved = false, bool watch
 }
 
 void Load_ReplayFileCoro(const string &in request) {
-    LoadReplayInner(request.SubStr(2), request.StartsWith("1"), 0, "", request.SubStr(1, 1) == "1");
+    try { LoadReplayInner(request.SubStr(2), request.StartsWith("1"), 0, "", request.SubStr(1, 1) == "1"); }
+    catch {
+#if TURBO
+        TurboReplayTransport_Stop();
+#endif
+        SetStatus("Could not open the replay.", true, true);
+    }
     LoadEnd();
 }
 
 void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "", bool watch = false) {
     if (!LoadStillWanted()) return;
+    SavedReplay@ header;
     if (reviewSaved) {
-        auto header = SavedReplays_ReadHeader(path);
+        @header = SavedReplays_ReadHeader(path);
         string expectedUid = replayUid.Length > 0 ? replayUid : g_loadForMapUid;
         if (header is null || header.mapUid != expectedUid) {
             SetStatus("This replay is unavailable or belongs to a different map. Refresh the list.", true, true);
@@ -225,24 +232,38 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     auto dm = DataMgr();
     if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
     string target = path;
-    string savedToken;
+    Json::Value@ standaloneRun;
+    uint capturedDuration = 0;
     if (reviewSaved) {
-        savedToken = QueueSavedReplayFile(path, replayUid);
-        if (savedToken.Length == 0) {
-            SetStatus("Could not read " + BaseName(path) + ".", true, true);
-            return;
+        auto body = ReplayGbx_ReadBody(path);
+        if (!LoadStillWanted()) return;
+        uint finish = expectedTime > 0 ? expectedTime : (header.time == 0xffffffff ? uint(0) : header.time);
+        auto span = ReplayGbx_SelectGhost(body, finish);
+        if (span is null && finish > 0 && expectedTime == 0) @span = ReplayGbx_SelectGhost(body, 0);
+        auto payload = ReplayGbx_ExportGhost(body, span);
+        if (span !is null) {
+            @standaloneRun = ReplayGbx_ReadRun(body, span.timeMs > 0 ? span.timeMs : span.eventsMs, span,
+                path, replayUid.Length > 0 ? replayUid : g_loadForMapUid);
         }
-        target = TurboSavedReplayUrl(savedToken, replayUid);
+        if (span !is null && span.timeMs == 0) capturedDuration = span.eventsMs;
+        if (!LoadStillWanted()) return;
+        target = TurboReplayTransport_Serve(payload);
+        trace("Saved ghost bytes " + (payload is null ? uint(0) : payload.GetSize())
+            + " | recorded inputs " + (standaloneRun !is null && standaloneRun["inputs"].Length > 0)
+            + " | local transport " + (target.Length > 0));
         if (target.Length == 0) {
-            SetStatus("Start the bundled ReplayInputs helper for Turbo, then select the replay again.", true, true);
+            SetStatus("Could not open a supported ghost in " + BaseName(path) + ".", true, true);
             return;
         }
     }
     SetStatus("Loading " + BaseName(path) + " ...");
+    if (reviewSaved || watch) TurboWatchLog_Step("Replay Watch | calling GhostRetrieve | saved: " + reviewSaved);
     auto g = dm.GhostRetrieve(target);
+    if (reviewSaved || watch) TurboWatchLog_Step("Replay GhostRetrieve returned | handle: " + (g !is null));
     if (g is null) {
         if (reviewSaved) {
-            SetStatus("Turbo rejected " + BaseName(path) + ". Check that the ReplayInputs helper is running.", true, true);
+            TurboReplayTransport_Stop();
+            SetStatus("Turbo rejected the ghost in " + BaseName(path) + ".", true, true);
             return;
         }
         // GhostRetrieve accepts game record URLs. A cache file may contain inputs without being loadable
@@ -257,10 +278,11 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     }
     uint deadline = Time::Now + (reviewSaved ? 8000 : 20000);
     while (g.DataState == CGameGhostScript::EDataState::InProgress && Time::Now < deadline && LoadStillWanted()) yield();
+    if (reviewSaved) TurboReplayTransport_Stop();
     if (!LoadStillWanted()) { SetStatus("Load abandoned: you left the map before the ghost arrived."); return; }
     if (g.DataState != CGameGhostScript::EDataState::Ready) {
         if (reviewSaved) {
-            SetStatus("Could not convert or load " + BaseName(path) + ". Check the ReplayInputs helper.", true, true);
+            SetStatus("Could not load the ghost in " + BaseName(path) + ".", true, true);
             return;
         }
         SetStatus("GhostRetrieve returned " + tostring(g.DataState) + " for " + BaseName(path) + ".", true, true);
@@ -270,14 +292,15 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
         SetStatus("Turbo returned a ghost with a different finish time from the STM replay.", true, true);
         return;
     }
-    uint capturedDuration = 0;
-    if (reviewSaved && ScriptGhostTime(g) == 0)
-        capturedDuration = SavedReplay_CapturedDuration(savedToken, replayUid, string(g.Nickname));
     if (!LoadStillWanted()) return;
     auto tracked = Ghosts_Add(g, path, false, 0, capturedDuration);
     if (tracked !is null) {
         if (reviewSaved) {
-            BindSavedReplayInputs(tracked, savedToken, replayUid);
+            string mapUid = CurrentMapUid();
+            if (recordedInputsMap != mapUid) RecordedInputs_ResetMap(mapUid);
+            tracked.standaloneInputSource = path;
+            @tracked.standaloneInputRun = standaloneRun;
+            if (standaloneRun !is null) RecordedInputs_Remember(tracked);
         }
         if (reviewSaved || watch) Spectate_Queue(tracked);
         SetStatus("Added " + BaseName(path) + ".", true);
@@ -317,17 +340,17 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
         PluginGhost@ first;
         bool decodeReplay = reviewSaved;
         if (!decodeReplay && watch && task.Ghosts.Length > 0 && path.ToLower().EndsWith(".replay.gbx")) {
-            auto header = SavedReplays_ReadHeader(path);
+            @header = SavedReplays_ReadHeader(path);
             decodeReplay = header !is null && header.mapUid == g_loadForMapUid;
         }
-        string savedToken = decodeReplay ? QueueSavedReplayFile(path) : "";
+        string savedToken = decodeReplay ? LegacySavedReplayToken(path) : "";
         for (uint i = 0; i < task.Ghosts.Length; i++) {
             auto g = task.Ghosts[i];
             if (g is null) continue;
             if (expectedTime > 0 && ScriptGhostTime(g) != expectedTime) continue;
             auto tracked = Ghosts_Add(g, path);
             if (tracked is null) continue;
-            BindSavedReplayInputs(tracked, savedToken);
+            if (decodeReplay) BindSavedReplayInputs(tracked, path, savedToken);
             if (first is null) @first = tracked;
             added++;
         }
@@ -517,6 +540,7 @@ void LoadMedalInner(uint level, bool watch = false) {
 
 void LoadPbInner(bool watch = false) {
 #if TURBO
+    if (watch) TurboWatchLog_Step("PB Watch | looking for the game's local ghost");
     // The engine loads the player's own record for the map alongside the medal ghosts, so try that first:
     // it is instant and it is the record the game itself shows. Only fall back to the web task (which is
     // what Campaign_GetMapRecordGhost is) when there is no local copy.
@@ -532,6 +556,7 @@ void LoadPbInner(bool watch = false) {
     string uid = CurrentMapUid();
     if (uid.Length == 0) { SetStatus("No map loaded.", true, true); return; }
     SetStatus("Requesting personal best ghost ...");
+    if (watch) TurboWatchLog_Step("PB Watch | calling Campaign_GetMapRecordGhost");
     auto task = sm.Campaign_GetMapRecordGhost(LocalUserId(), uid);
     if (task is null) { SetStatus("Campaign_GetMapRecordGhost returned null.", true, true); return; }
     while (task.IsProcessing && LoadStillWanted()) yield();
@@ -541,7 +566,9 @@ void LoadPbInner(bool watch = false) {
         sm.ReleaseTaskResult(task.Id);
         return;
     }
+    if (watch) TurboWatchLog_Step("PB Watch | calling GhostRetrieveFromTaskResult");
     auto g = dm.GhostRetrieveFromTaskResult(task);
+    if (watch) TurboWatchLog_Step("PB GhostRetrieve returned | handle: " + (g !is null));
     sm.ReleaseTaskResult(task.Id);
     if (g is null) { SetStatus("No personal best ghost for this map.", true); return; }
     uint deadline = Time::Now + 20000;
@@ -591,10 +618,13 @@ void LoadPbInner(bool watch = false) {
     if (task.HasSucceeded) {
         if (task.Ghost is null) {
             SetStatus("No personal best ghost for this map.", true);
-        } else if (Load_AddGhost(task.Ghost, context.Length > 0 ? "PB (" + context + ")" : "PB", watch) !is null) {
-            SetStatus("Added personal best ghost.", true);
         } else {
-            SetStatus("RaceGhost_Add rejected the personal best ghost" + AddRejectedWhy(), true, true);
+            auto added = Load_AddGhost(task.Ghost, context.Length > 0 ? "PB (" + context + ")" : "PB", watch);
+            if (added is null) SetStatus("RaceGhost_Add rejected the personal best ghost" + AddRejectedWhy(), true, true);
+            else {
+                SetStatus("Added personal best ghost.", true);
+                if (watch) Load_BindPbReplay(rules, added, uid, context);
+            }
         }
     } else {
         SetStatus("Map_GetRecordGhost failed: " + string(task.ErrorDescription), true, true);
@@ -602,6 +632,32 @@ void LoadPbInner(bool watch = false) {
     sm.TaskResult_Release(task.Id);
 #endif
 }
+
+#if MP4
+void Load_BindPbReplay(CTrackManiaRaceRules@ rules, PluginGhost@ ghost, const string &in uid, const string &in context) {
+    auto map = CurrentMap();
+    if (map is null || rules.DataFileMgr is null || !LoadStillWanted() || ghost.raceTime == 0) return;
+    auto files = rules.DataFileMgr;
+    string key = Crypto::MD5(uid + "|" + context + "|" + GetLocalLogin() + "|" + ghost.raceTime);
+    string name = "slopReplay Personal Best/" + uid + "/" + key + ".Replay.Gbx";
+    string path = IO::FromUserGameFolder("Replays/" + name);
+    try {
+        if (!IO::FileExists(path)) {
+            IO::CreateFolder(ParentDir(path));
+            auto save = files.Replay_Save(wstring(name), map, ghost.ghost);
+            if (save is null) return;
+            uint64 deadline = Time::Now + 8000;
+            while (save.IsProcessing && LoadStillWanted() && Time::Now < deadline) yield();
+            if (save.IsProcessing) save.Cancel();
+            files.TaskResult_Release(save.Id);
+        }
+        if (!LoadStillWanted() || !IO::FileExists(path)) return;
+        auto header = SavedReplays_ReadHeader(path);
+        if (header !is null && header.mapUid == uid && header.time == ghost.raceTime)
+            BindSavedReplayInputs(ghost, path, LegacySavedReplayToken(path));
+    } catch { warn("Could not cache the personal best replay for recorded inputs."); }
+}
+#endif
 
 // --- saving ----------------------------------------------------------------
 

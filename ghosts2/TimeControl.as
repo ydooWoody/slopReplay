@@ -148,6 +148,8 @@ class ClockEntry {
     uint originalStart = 0;
     uint signedStart = 0xffffffff;
 #if TURBO
+    uint64 ghostNod;
+    uint instId;
     // The engine's own playback clock, recovered from the record rather than read from a second clock that
     // does not agree with it. See TimeCtl_WriteClocks.
     bool synced = false;        // false until the first write gives us a StartTime to recover EngineNow from
@@ -178,13 +180,22 @@ ClockEntry@ Clock_Find(uint64 rec) {
 
 bool TimeCtl_CanUnlockTimeline() {
     auto app = App();
-    return S_TimeControl && g_clockHook !is null && g_specActive && CurrentRules() !is null
+    bool canUseHook = g_clockHook !is null;
+#if TURBO
+    canUseHook = !turboWatchLogClockBypassed && (canUseHook || g_timeCtlLastErr.Length == 0);
+#endif
+    return S_TimeControl && canUseHook && g_specActive && CurrentRules() !is null
         && app !is null && (app.Network is null || !app.Network.IsMultiInternet);
 }
 
 bool TimeCtl_UnlockTimeline() {
     if (g_timelineGuard != 0) return true;
     if (!TimeCtl_CanUnlockTimeline()) return false;
+#if TURBO
+    // Keep ordinary Watch on the native clock until the viewer asks to seek.
+    if (g_clockHook is null) TimeCtl_InstallHook();
+    if (g_clockHook is null) return false;
+#endif
     uint64 address = Dev::BaseAddress() + TimelineGuardRva;
     uint count = (TimelineGuardOriginal.Length + 1) / 3;
     try {
@@ -265,9 +276,7 @@ void OnUpdatePlaybackTime(uint64 rdx, uint64 r8) {
 }
 
 #if TURBO
-// Ticks this hook has actually driven. Until it is non-zero the register mapping is unproven, so Update()
-// keeps holding the clocks the old way: a hook whose arguments arrive in unexpected registers then costs
-// nothing instead of flinging ghosts across the map on a garbage StartTime.
+// Ticks this hook has actually driven. The callback checks the live record identity before writing.
 uint g_turboHookTicks = 0;
 
 void OnTurboTickPlayback(uint ecx, uint eax) {
@@ -276,6 +285,9 @@ void OnTurboTickPlayback(uint ecx, uint eax) {
     for (uint i = 0; i < g_clock.Length; i++) {
         auto e = g_clock[i];
         if (e.rec != ecx) continue;
+        // The game can recycle the playback record during a restart.
+        if (SafeU32(ecx + O_Rec_InstId) != e.instId || SafePtr(ecx + O_Rec_Ghost) != e.ghostNod)
+            return;
         // Two of the callers run every frame off clocks a few ms apart, so nowMs is *not* monotonic
         // here. Integrate only forward steps - whichever clock leads supplies them, and they still sum to one
         // frame's worth - but write on every call regardless. The last write of a frame is the one the
@@ -356,7 +368,7 @@ void TimeCtl_RemoveHook() {
 
 uint64 SafeU64(uint64 addr) {
 #if TURBO
-    try { return Dev::ReadUInt64(uint(addr)); } catch { return 0; }
+    try { return Dev::SafeReadUInt64(uint(addr)); } catch { return 0; }
 #else
     try { return Dev::SafeReadUInt64(addr); } catch { return 0; }
 #endif
@@ -364,17 +376,9 @@ uint64 SafeU64(uint64 addr) {
 
 uint SafeU32(uint64 addr) {
 #if TURBO
-    try { return Dev::ReadUInt32(uint(addr)); } catch { return 0; }
+    try { return Dev::SafeReadUInt32(uint(addr)); } catch { return 0; }
 #else
     try { return Dev::SafeReadUInt32(addr); } catch { return 0; }
-#endif
-}
-
-float GhostReadFloat(uint64 addr) {
-#if TURBO
-    return Dev::ReadFloat(uint(addr));
-#else
-    return Dev::SafeReadFloat(addr);
 #endif
 }
 
@@ -444,7 +448,7 @@ bool TimeCtl_ReadRecord(uint64 r, GhostSlot@ slot) {
     // read 8033..8074 here across a 6.5 s window while our StartTime writes landed perfectly every frame.
     slot.engineGhostTime = slot.started ? int(SafeU32(r + O_Rec_EngineElapsed)) : -1;
     auto owned = Clock_Find(r);
-    if (owned !is null) {
+    if (owned !is null && owned.ghostNod == slot.ghostNod && owned.instId == slot.instId) {
         slot.ghostTime = slot.started ? int(owned.wanted) : -1;
     } else {
         uint now = RaceNow();
@@ -505,21 +509,20 @@ bool TimeCtl_GhostPos(PluginGhost@ pg, vec3 &out pos) {
     uint64 vis = TimeCtl_TurboGhostRenderState(pg);
     if (vis == 0) return false;
     try {
-        pos = vec3(GhostReadFloat(vis + O_Vis_Position),
-                   GhostReadFloat(vis + O_Vis_Position + 4),
-                   GhostReadFloat(vis + O_Vis_Position + 8));
+        pos = Dev::SafeReadVec3(uint(vis + O_Vis_Position));
     } catch { return false; }
-    return true;
+    return Math::Abs(pos.x) <= 1000000 && Math::Abs(pos.y) <= 1000000 && Math::Abs(pos.z) <= 1000000;
 }
 uint64 TimeCtl_TurboGhostRenderState(PluginGhost@ pg) {
     GhostSlot slot;
-    if (!TimeCtl_Resolve(pg, slot) || slot.rec == 0) return 0;
-    uint64 mobil = SafePtr(slot.rec + O_Rec_Mobil);
-    if (mobil == 0) return 0;
-    uint64 scene = SafePtr(mobil + O_Mobil_SceneMobil);
-    if (scene == 0) return 0;
-    uint64 vis = SafePtr(scene + O_SceneMobil_Vis);
-    return vis;
+    if (!TimeCtl_Resolve(pg, slot) || !slot.started || slot.rec == 0) return 0;
+    // The render objects can be replaced while the playback record remains live.
+    try {
+        uint mobil = Dev::SafeReadUInt32(uint(slot.rec + O_Rec_Mobil));
+        if (mobil == 0) return 0;
+        uint scene = Dev::SafeReadUInt32(uint(mobil + O_Mobil_SceneMobil));
+        return scene == 0 ? 0 : Dev::SafeReadUInt32(uint(scene + O_SceneMobil_Vis));
+    } catch { return 0; }
 }
 
 bool TimeCtl_GhostPose(PluginGhost@ pg, vec3 &out pos, vec3 &out forward, vec3 &out up) {
@@ -528,22 +531,27 @@ bool TimeCtl_GhostPose(PluginGhost@ pg, vec3 &out pos, vec3 &out forward, vec3 &
     try {
         // The visual transform stores the up and forward axes before translation.
         uint64 axis = vis + O_Vis_Position - 24;
-        up = vec3(GhostReadFloat(axis), GhostReadFloat(axis + 4), GhostReadFloat(axis + 8));
-        forward = vec3(GhostReadFloat(axis + 12), GhostReadFloat(axis + 16), GhostReadFloat(axis + 20));
-        pos = vec3(GhostReadFloat(axis + 24), GhostReadFloat(axis + 28), GhostReadFloat(axis + 32));
+        up = Dev::SafeReadVec3(uint(axis));
+        forward = Dev::SafeReadVec3(uint(axis + 12));
+        pos = Dev::SafeReadVec3(uint(axis + 24));
         float forwardLength = forward.Length();
         float upLength = up.Length();
         return forwardLength >= 0.9f && forwardLength <= 1.1f
-            && upLength >= 0.9f && upLength <= 1.1f;
+            && upLength >= 0.9f && upLength <= 1.1f
+            && Math::Abs(pos.x) <= 1000000 && Math::Abs(pos.y) <= 1000000 && Math::Abs(pos.z) <= 1000000;
     } catch {
         return false;
     }
 }
 #endif
 
-// Bumped once per TimeCtl_Update, so Update, Render and RenderInterface of the same frame share one answer.
+// Bumped at the start of Update, before either the follow queue or the clock uses a cached record.
 // Never 0: that is the "not resolved yet" value on a fresh PluginGhost.
 uint g_resolveFrame = 1;
+
+void TimeCtl_BeginFrame() {
+    if (++g_resolveFrame == 0) g_resolveFrame = 1;
+}
 
 bool TimeCtl_ResolveUncached(PluginGhost@ pg, GhostSlot@ slot) {
     auto race = CurrentRace();
@@ -579,8 +587,21 @@ bool TimeCtl_Resolve(PluginGhost@ pg, GhostSlot@ slot) {
 }
 
 bool TimeCtl_Available() {
+#if TURBO
+    if (turboWatchLogClockBypassed) return false;
+#endif
     return S_TimeControl && TimeCtl_HookInstalled() && CurrentRace() !is null;
 }
+
+#if TURBO
+bool TurboPlaybackReadyForControl() {
+    if (CountdownReview_Active()) return true;
+    auto player = LocalPlayer();
+    auto rules = CurrentRules();
+    return player !is null && rules !is null && player.IsSpawned && player.RaceStartTime > 0
+        && int64(rules.Now) >= int64(player.RaceStartTime) + TurboWatchVehicleSettleMs;
+}
+#endif
 
 // Current time into the replay (ms) as the engine computed it this frame; -1 when unknown / not started.
 int TimeCtl_GhostTime(PluginGhost@ pg) {
@@ -625,14 +646,34 @@ int TimeCtl_HoldError(PluginGhost@ pg) {
 // Takes ownership of the ghost's clock (idempotent). Returns the entry or null when the record is unknown.
 ClockEntry@ TimeCtl_Own(PluginGhost@ pg) {
     if (!TimeCtl_Available() || pg is null) return null;
+#if TURBO
+    if (!TurboPlaybackReadyForControl()) return null;
+#endif
     GhostSlot slot;
     if (!TimeCtl_Resolve(pg, slot) || !slot.started) return null;
+#if TURBO
+    if (g_clockHook is null && g_timeCtlLastErr.Length == 0) TimeCtl_InstallHook();
+#endif
     auto e = Clock_Find(slot.rec);
+#if TURBO
+    if (e !is null && (e.ghostNod != slot.ghostNod || e.instId != slot.instId)) {
+        g_clock.RemoveAt(uint(g_clock.FindByRef(e)));
+        @e = null;
+    }
+#endif
     if (e is null) {
         @e = ClockEntry();
         e.rec = slot.rec;
         e.originalStart = slot.startTime;
+#if TURBO
+        e.ghostNod = slot.ghostNod;
+        e.instId = slot.instId;
+        e.wanted = double(Math::Max(slot.engineGhostTime, 0));
+        if (TurboWatchLog_Active())
+            TurboWatchLog_Step("Playback clock acquired | instance: " + slot.instId + " | elapsed ms: " + slot.engineGhostTime);
+#else
         e.wanted = double(slot.ghostTime < 0 ? 0 : slot.ghostTime);
+#endif
         g_clock.InsertLast(e);
     }
     pg.clockRec = slot.rec;
@@ -675,6 +716,11 @@ void TimeCtl_Release(PluginGhost@ pg) {
 }
 
 bool TimeCtl_Seek(PluginGhost@ pg, uint ghostTimeMs) {
+#if TURBO
+    if (TurboWatchLog_Active() && pg !is null && !g_scrubDragging)
+        TurboWatchLog_Step("Seek | instance: " + pg.instId + " | target ms: " + ghostTimeMs
+            + " | active ghost: " + (g_specActive && g_specInstId == pg.instId));
+#endif
     auto e = TimeCtl_Own(pg);
     if (e is null) return false;
     int target = int(Math::Min(ghostTimeMs, uint(0x7fffffff)));
@@ -695,6 +741,10 @@ void TimeCtl_CancelSeek(PluginGhost@ pg) {
 }
 
 bool TimeCtl_SetPaused(PluginGhost@ pg, bool paused) {
+#if TURBO
+    if (TurboWatchLog_Active() && pg !is null && pg.paused != paused)
+        TurboWatchLog_Step("Setting paused: " + paused + " | instance: " + pg.instId + " | native ghost: " + pg.adopted);
+#endif
     auto e = TimeCtl_Own(pg);
     if (e is null) return false;
     e.paused = paused;
@@ -704,6 +754,10 @@ bool TimeCtl_SetPaused(PluginGhost@ pg, bool paused) {
 
 bool TimeCtl_SetSpeed(PluginGhost@ pg, float speed) {
     if (pg is null || speed < 0.0 || speed > 16.0) return false;
+#if TURBO
+    if (TurboWatchLog_Active() && pg.speed != speed)
+        TurboWatchLog_Step("Playback speed | instance: " + pg.instId + " | speed: " + speed);
+#endif
     pg.speed = speed;
     return TimeCtl_Own(pg) !is null;
 }
@@ -721,6 +775,12 @@ void TimeCtl_UpdateList(array<PluginGhost@>@ list) {
         }
         auto e = Clock_Find(pg.clockRec);
         if (e is null) { pg.clockRec = 0; continue; }
+#if TURBO
+        if (e.ghostNod != slot.ghostNod || e.instId != slot.instId) {
+            TimeCtl_Release(pg);
+            continue;
+        }
+#endif
         e.speed = pg.speed;
         e.paused = pg.paused;
         pg.heldTime = float(e.wanted);
@@ -728,7 +788,7 @@ void TimeCtl_UpdateList(array<PluginGhost@>@ list) {
 }
 
 #if TURBO
-// Turbo fallback for records the in-engine hook has not reached.
+// Turbo fallback on executables where the exact hook is unavailable.
 //
 // The obvious implementation (StartTime = RaceNow - wanted, once per Update) is wrong, and was the stutter.
 // The engine's playback clock is NOT rules.Now: measured 2026-09-08 over 90 samples on campaign 003, with a
@@ -747,6 +807,7 @@ void TimeCtl_WriteClocks() {
     for (uint i = 0; i < g_clock.Length; i++) {
         auto e = g_clock[i];
         if (e.rec == 0 || e.hookNow != 0) continue;
+        if (SafeU32(e.rec + O_Rec_InstId) != e.instId || SafePtr(e.rec + O_Rec_Ghost) != e.ghostNod) continue;
         uint el = SafeU32(e.rec + O_Rec_EngineElapsed);
         uint engineNow = e.writtenStart + el;
         int64 delta = e.synced ? int64(engineNow) - int64(e.engineNow) : 0;
@@ -794,23 +855,29 @@ void TimeCtl_WriteClocks() {
 
 void TimeCtl_Update(float dt) {
     g_timeCtlUpdates++;
-    // New frame: everything resolved for the last one is stale. Bumped before any early return, so a frame
-    // that skips time control does not leave the previous frame's answers looking current.
-    if (++g_resolveFrame == 0) g_resolveFrame = 1;
+#if TURBO
+    if (turboWatchLogClockBypassed) {
+        if (g_clockHook !is null || !g_clock.IsEmpty()) TimeCtl_RemoveHook();
+        TurboWatchLog_Once("Playback hook and clock writes disabled for this test");
+        return;
+    }
+#endif
     if (g_timelineGuard != 0 && !TimeCtl_CanUnlockTimeline()) TimeCtl_RestoreTimeline();
     if (!S_TimeControl) {
         if (g_clockHook !is null) TimeCtl_RemoveHook();
         return;
     }
-    // Try once, on both games. TimeCtl_HookInstalled() answers "can time control run", which on Turbo is
-    // true with or without the hook - asking it here meant the Turbo hook was never even attempted.
+#if !TURBO
     if (g_clockHook is null && g_timeCtlLastErr.Length == 0) TimeCtl_InstallHook();
+#endif
     if (!TimeCtl_HookInstalled()) return;
     if (g_ghosts.Length > 0) TimeCtl_UpdateList(g_ghosts);
     if (g_engineGhosts.Length > 0) TimeCtl_UpdateList(g_engineGhosts);
     Lock_Update();
     if (g_clock.Length > 0) TimeCtl_CollectOrphans();
 #if TURBO
-    TimeCtl_WriteClocks();
+    // A supported engine hook owns the write even on the first controlled tick.
+    if (g_clockHook is null) TimeCtl_WriteClocks();
+    else if (g_clock.IsEmpty() && g_timelineGuard == 0) TimeCtl_RemoveHook();
 #endif
 }

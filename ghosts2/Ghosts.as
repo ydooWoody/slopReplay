@@ -8,10 +8,17 @@ class PluginGhost {
     Json::Value@ recordedLeaderboardRuns;
     uint64 recordedLeaderboardNextCheck;
     Json::Value@ recordedRecoveredRun;
+    Json::Value@ standaloneInputRun;
+    string standaloneInputSource;
+    bool standaloneInputTried;
+    uint64 standaloneInputNextCheck;
     uint64 recordedRecoveryNextCheck;
     uint64 recordedCacheAccess;
 #if TURBO
     uint64 recordedNativeRetryAt;
+    uint64 recordedNativeNextCheck;
+    string recordedNativePath;
+    Json::Value@ recordedNativeRuns;
 #endif
 #if MP4 || TURBO
     string hudVehicleModel;
@@ -56,11 +63,25 @@ class PluginGhost {
     bool nativeMedal = false;
     CGameCtnGhost@ ctn;
     uint64 ctnPtr = 0;
+    string ghostLogin;
+#if TURBO
+    uint nativeInputDuration;
+    string nativeInputContext;
+#endif
 
     // script instance found in the race that we did not add (plugin reload, the game's own leaderboard dialog, ...)
     bool adopted = false;
 
     bool Controlled() { return clockRec != 0; }
+
+#if TURBO
+    void CaptureTurboInputIdentity(CGameCtnGhost@ g) {
+        if (g is null || g.RaceTime != raceTime || g.GhostLogin.Length == 0 || g.EventsDuration == 0) return;
+        ghostLogin = g.GhostLogin;
+        nativeInputDuration = g.EventsDuration;
+        nativeInputContext = g.RecordingContext;
+    }
+#endif
 
     PluginGhost(CGameGhostScript@ g, const string &in src) {
         @ghost = g;
@@ -77,6 +98,7 @@ class PluginGhost {
         source = "engine";
         nickname = g is null ? "?" : string(g.GhostNickname);
         raceTime = g is null ? 0 : g.RaceTime;
+        if (g !is null) ghostLogin = g.GhostLogin;
         key = GhostKey(nickname, raceTime);
         inRace = true;
         nativeMedal = Ghosts_IsNativeMedal(g, true);
@@ -90,6 +112,10 @@ class PluginGhost {
         source = src;
         nickname = g is null ? "?" : string(g.GhostNickname);
         raceTime = g is null ? 0 : g.RaceTime;
+        if (g !is null) ghostLogin = g.GhostLogin;
+#if TURBO
+        CaptureTurboInputIdentity(g);
+#endif
         key = GhostKey(nickname, raceTime);
         inRace = true;
         nativeMedal = Ghosts_IsNativeMedal(g);
@@ -201,7 +227,20 @@ bool Ghosts_ReadRaceEntries(CTrackManiaRace@ race, uint16 listOff, uint16 countO
         if (instId == 0) continue;
         if (ids.Find(instId) < 0) ids.InsertLast(instId);
         if (!adopt || Ghosts_WasRemoved(instId) || g_ignoredInstIds.Find(instId) >= 0) continue;
-        if (Ghosts_FindByInstId(instId) !is null) continue;
+        auto tracked = Ghosts_FindByInstId(instId);
+        if (tracked !is null) {
+#if TURBO
+            // The game entry is valid during this scan. Snapshot only the watched ghost's
+            // identity here so input recovery never dereferences a record during attachment.
+            if (g_specActive && g_specInstId == instId && !tracked.adopted && tracked.nativeInputDuration == 0
+                && !tracked.nativeMedal && tracked.standaloneInputSource.Length == 0
+                && tracked.recordedNativeRetryAt <= Time::Now) {
+                tracked.recordedNativeRetryAt = Time::Now + 1000;
+                tracked.CaptureTurboInputIdentity(cast<CGameCtnGhost>(NodFromPointer(SafePtr(e + O_Entry_Ghost))));
+            }
+#endif
+            continue;
+        }
         // The ghost handle sits at O_Entry_Ghost, which is +4 on Turbo (a 32-bit pointer after a leading
         // sentinel word) and +0 on ManiaPlanet. Reading it at a fixed +0 as a full 64 bits gave every Turbo
         // entry a pointer that resolved to nothing, so every ghost the mode added - the medal ghosts included -
@@ -255,8 +294,8 @@ bool Ghosts_SameReplay(PluginGhost@ a, PluginGhost@ b) {
     if (a.ctnPtr != 0 && a.ctnPtr == b.ctnPtr) return true;
     if (LooksLikeGhostFile(a.source) && LooksLikeGhostFile(b.source) && a.source.ToLower() != b.source.ToLower()) return false;
     string aLogin = a.recordedLeaderboardLogin, bLogin = b.recordedLeaderboardLogin;
-    if (aLogin.Length == 0 && a.ctn !is null) aLogin = a.ctn.GhostLogin;
-    if (bLogin.Length == 0 && b.ctn !is null) bLogin = b.ctn.GhostLogin;
+    if (aLogin.Length == 0) aLogin = a.ghostLogin;
+    if (bLogin.Length == 0) bLogin = b.ghostLogin;
     if (aLogin.Length > 0 && bLogin.Length > 0) return aLogin == bLogin;
     string name = Text::StripFormatCodes(a.nickname).Trim().ToLower();
     return name.Length > 0 && name == Text::StripFormatCodes(b.nickname).Trim().ToLower();
@@ -416,11 +455,17 @@ void Ghosts_PumpSpawnForAdd() {
 bool Ghosts_PushToRace(PluginGhost@ pg) {
     auto rules = CurrentRules();
     if (rules is null || pg is null || pg.adopted || pg.ghost is null) return false;
+#if TURBO
+    TurboWatchLog_Step("Calling RaceGhost_Add | finish ms: " + pg.raceTime);
+#endif
     if (pg.offsetMs > 0) {
         pg.instId = rules.RaceGhost_AddWithOffset(pg.ghost, pg.offsetMs).Value;
     } else {
         pg.instId = rules.RaceGhost_Add(pg.ghost, pg.displayAsPlayerBest).Value;
     }
+#if TURBO
+    TurboWatchLog_Step("RaceGhost_Add returned | instance: " + pg.instId);
+#endif
     if (pg.instId != 0) {
         pg.everStarted = false;  // fresh instance: not started until the player (re)spawns
         return true;
@@ -518,13 +563,13 @@ void Ghosts_PruneTitlePersonalGhosts(const array<uint>@ ids) {
     PluginGhost@ best;
     for (uint i = 0; i < g_ghosts.Length; i++) {
         auto pg = g_ghosts[i];
-        if (!pg.adopted || pg.ctn is null || pg.ctn.GhostLogin != login || ids.Find(pg.instId) < 0) continue;
+        if (!pg.adopted || pg.ghostLogin != login || ids.Find(pg.instId) < 0) continue;
         if (best is null || pg.raceTime < best.raceTime) @best = pg;
     }
     if (best is null) return;
     for (int i = int(g_ghosts.Length) - 1; i >= 0; i--) {
         auto pg = g_ghosts[uint(i)];
-        if (pg is best || !pg.adopted || pg.ctn is null || pg.ctn.GhostLogin != login) continue;
+        if (pg is best || !pg.adopted || pg.ghostLogin != login) continue;
         if (pg is g_specQueued || (g_specActive && pg.instId == g_specInstId) || pg.Controlled()) continue;
         if (g_scrubGhost is pg) Scrubber_Open(best);
         if (ids.Find(pg.instId) >= 0) g_ignoredInstIds.InsertLast(pg.instId);

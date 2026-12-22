@@ -44,8 +44,8 @@ if (args.Length == 2 && args[0] == "--watch")
                 {
                     if (!HasVehicleCache(destination, vehicleSchemaVersion, false))
                     {
-                        var ghost = FindTurboNativeGhost(file, jsonOptions);
-                        WriteRuns(destination, ghost is null ? [] : ExtractRuns([ghost], vehicleSchemaVersion), jsonOptions);
+                        var run = FindTurboNativeRun(file, uid, vehicleSchemaVersion, jsonOptions);
+                        WriteRuns(destination, run is null ? [] : [run], jsonOptions);
                     }
                     completed.Add(file);
                 }
@@ -162,7 +162,7 @@ foreach (var (uid, runs) in maps)
 Console.WriteLine($"{maps.Values.Sum(runs => runs.Count)} run(s), {maps.Count} map(s), {failures} unreadable file(s).");
 return maps.Count > 0 ? 0 : 1;
 
-static CGameCtnGhost? FindTurboNativeGhost(string requestFile, JsonSerializerOptions options)
+static RecordedRun? FindTurboNativeRun(string requestFile, string mapUid, int schemaVersion, JsonSerializerOptions options)
 {
     if (new FileInfo(requestFile).Length > 4096) return null;
     using var input = File.OpenRead(requestFile);
@@ -171,35 +171,62 @@ static CGameCtnGhost? FindTurboNativeGhost(string requestFile, JsonSerializerOpt
         return null;
 
     string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "TrackmaniaTurbo");
-    if (!Directory.Exists(root)) return null;
-    CGameCtnGhost? match = null;
-    foreach (string profile in Directory.EnumerateDirectories(root))
+    RecordedRun? match = null;
+    foreach (string path in TurboNativeCandidates(root))
     {
-        string cache = Path.Combine(profile, "MapsGhosts");
-        if (!Directory.Exists(cache)) continue;
-        foreach (string path in Directory.EnumerateFiles(cache, "*.Ghost.Gbx"))
+        try
         {
-            CGameCtnGhost ghost;
-            try
+            if (new FileInfo(path).Length > 32 * 1024 * 1024) continue;
+            var ghosts = Gbx.Parse(path).Node switch
             {
-                if (new FileInfo(path).Length > 32 * 1024 * 1024) continue;
-                ghost = Gbx.ParseNode<CGameCtnGhost>(path);
-            }
-            catch (Exception error) when (error is not OutOfMemoryException)
+                CGameCtnReplayRecord replay when replay.MapInfo?.Id == mapUid => replay.Ghosts ?? [],
+                CGameCtnGhost ghost => [ghost],
+                _ => []
+            };
+            foreach (var ghost in ghosts)
             {
-                // Turbo can update its cache during a run, and some entries have only a file header.
-                continue;
+                if (ghost.Inputs.IsDefaultOrEmpty || ghost.RaceTime?.TotalMilliseconds != request.TimeMs
+                    || ghost.EventsDuration.TotalMilliseconds != request.EventsDurationMs
+                    || !string.Equals(ghost.GhostLogin, request.Login, StringComparison.Ordinal)
+                    || !string.Equals(ghost.RecordingContext ?? "", request.RecordingContext ?? "", StringComparison.Ordinal))
+                    continue;
+                var run = ExtractRuns([ghost], schemaVersion).FirstOrDefault();
+                if (run is null || run.Inputs.Count == 0) continue;
+                // Turbo can store the same run under several names. Accept those copies only
+                // when the recorded controls agree, and keep the one with more telemetry.
+                if (match is not null && !match.Inputs.SequenceEqual(run.Inputs)) return null;
+                if (match is null || run.Vehicle.Count > match.Vehicle.Count) match = run;
             }
-            if (ghost.Inputs.IsDefaultOrEmpty || ghost.RaceTime?.TotalMilliseconds != request.TimeMs
-                || ghost.EventsDuration.TotalMilliseconds != request.EventsDurationMs
-                || !string.Equals(ghost.GhostLogin, request.Login, StringComparison.Ordinal)
-                || !string.Equals(ghost.RecordingContext ?? "", request.RecordingContext ?? "", StringComparison.Ordinal))
-                continue;
-            if (match is not null) return null;
-            match = ghost;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Turbo can update its cache while the watcher reads it.
         }
     }
     return match;
+}
+
+static IEnumerable<string> TurboNativeCandidates(string profileRoot)
+{
+    if (Directory.Exists(profileRoot))
+    {
+        foreach (string profile in Directory.EnumerateDirectories(profileRoot))
+        {
+            string saved = Path.Combine(profile, "MapsGhosts");
+            if (!Directory.Exists(saved)) continue;
+            foreach (string path in Directory.EnumerateFiles(saved, "*.Ghost.Gbx"))
+                yield return path;
+        }
+    }
+
+    string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "TrackmaniaTurbo", "Cache");
+    if (!Directory.Exists(cache)) yield break;
+    // Downloaded ghosts can have a generic .Gbx extension. Keep the disk work
+    // bounded even if the game has retained thousands of older downloads.
+    foreach (var file in new DirectoryInfo(cache).EnumerateFiles("*.Gbx")
+        .OrderByDescending(file => file.LastWriteTimeUtc).Take(160))
+        yield return file.FullName;
 }
 
 static bool ValidUid(string value) =>

@@ -1,7 +1,6 @@
 #if TURBO
 Json::Value@ g_stmReplays;
 bool g_stmReplaysRead = false;
-const string Stm009Token = "stm-009-recreation";
 const uint Stm009Time = 26316;
 
 string StmCampaignTrack() {
@@ -56,7 +55,11 @@ bool StmReplay_Matches(const string &in path, const string &in uid, uint time) {
 }
 
 void StmReplay_Load() {
-    StmReplay_LoadInner();
+    try { StmReplay_LoadInner(); }
+    catch {
+        TurboReplayTransport_Stop();
+        SetStatus("Could not open the STM replay.", true, true);
+    }
     LoadEnd();
 }
 
@@ -94,8 +97,8 @@ void StmReplay_LoadInner() {
         try {
             IO::CreateFolder(folder);
             string staging = path + ".partial";
-            request.SaveToFile(staging);
-            if (!StmReplay_Matches(staging, uid, time)) {
+            if (!ReplaySaveDownload(request, staging, ReplayGbxMaxBytes)
+                || !StmReplay_Matches(staging, uid, time)) {
                 IO::Delete(staging);
                 SetStatus("The download did not match this map's STM replay.", true, true);
                 return;
@@ -111,22 +114,28 @@ void StmReplay_LoadInner() {
 }
 
 void StmReplay_Load009() {
-    string url = TurboSavedReplayUrl(Stm009Token, g_loadForMapUid, true);
+    MemoryBuffer@ payload;
+    try {
+        IO::File file("stm-009-recreation.Ghost.Gbx", IO::FileMode::Read);
+        if (file.Size() > 0 && file.Size() <= ReplayGbxMaxBytes) @payload = file.Read(file.Size());
+    } catch {}
+    string url = TurboReplayTransport_Serve(payload);
     if (url.Length == 0) {
-        SetStatus("Start the v1.2 ReplayInputs helper for Turbo, then select STM again.", true, true);
+        SetStatus("Could not open Mebe12's #009 STM recreation.", true, true);
         return;
     }
     auto dm = DataMgr();
-    if (dm is null) { SetStatus("No DataMgr.", true, true); return; }
+    if (dm is null) { TurboReplayTransport_Stop(); SetStatus("No DataMgr.", true, true); return; }
     SetStatus("Loading Mebe12's #009 STM recreation ...");
     auto ghost = dm.GhostRetrieve(url);
     uint deadline = Time::Now + 8000;
     while (ghost !is null && ghost.DataState == CGameGhostScript::EDataState::InProgress
         && Time::Now < deadline && LoadStillWanted()) yield();
+    TurboReplayTransport_Stop();
     if (!LoadStillWanted()) return;
     if (ghost is null || ghost.DataState != CGameGhostScript::EDataState::Ready
         || ScriptGhostTime(ghost) != Stm009Time || !string(ghost.Nickname).EndsWith("Mebe12")) {
-        SetStatus("Could not load Mebe12's #009 STM recreation. Check the v1.2 ReplayInputs helper.", true, true);
+        SetStatus("Turbo could not load Mebe12's #009 STM recreation.", true, true);
         return;
     }
     auto tracked = Ghosts_Add(ghost, "Mebe12's #009 STM recreation");
@@ -134,6 +143,7 @@ void StmReplay_Load009() {
         SetStatus("Could not add the ghost" + AddRejectedWhy(), true, true);
         return;
     }
+    tracked.standaloneInputSource = "stm-009-recreation.Ghost.Gbx";
     Spectate_Queue(tracked);
     SetStatus("Added Mebe12's #009 STM recreation (" + FormatTime(Stm009Time) + ").", true);
 }

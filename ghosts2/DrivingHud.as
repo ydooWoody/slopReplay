@@ -6,6 +6,8 @@ class DrivingHudSample {
     uint gear;
     vec4 wheelSlip = vec4(-1, -1, -1, -1);
     bool estimatedSlip;
+    int wheelContact = -1;
+    uint wheelSliding;
     float gearConfidence = -1.0f;
     uint effects;
     int spikes = -1;
@@ -38,6 +40,11 @@ string DrivingHud_GhostModel(PluginGhost@ ghost, Json::Value@ run) {
         string model = string(run["playerModel"]);
         if (model.Length > 0) return model;
     }
+#if TURBO
+    // Turbo's environments each have one vehicle profile. Gear lookup already
+    // selects it from the map when the replay doesn't provide a model.
+    return "";
+#else
     if (ghost.hudVehicleModel.Length > 0 || Time::Now < ghost.hudVehicleModelRetryAt)
         return ghost.hudVehicleModel;
     ghost.hudVehicleModelRetryAt = Time::Now + 750;
@@ -51,6 +58,7 @@ string DrivingHud_GhostModel(PluginGhost@ ghost, Json::Value@ run) {
             ghost.hudVehicleModel = ctn.ModelIdentName.GetName();
     } catch {}
     return ghost.hudVehicleModel;
+#endif
 }
 
 const array<float>@ DrivingHud_GearProfile(const string &in identity) {
@@ -138,6 +146,27 @@ uint DrivingHud_NearbyGear(Json::Value@ telemetry, uint index, int time, float s
 }
 
 bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
+#if TURBO
+    // Read the player controlled by the game. A viewing-state handle can
+    // disappear when leaving a ghost or while the race camera is changing.
+    auto car = GearCapture_Car();
+    if (car is null) return false;
+    DrivingHud_ReadDevice(hud);
+    hud.speed = float(car.DisplaySpeed);
+    hud.rpm = car.EngineRpm;
+    if (car.EngineCurGear > 0) hud.gear = uint(car.EngineCurGear);
+    if (S_DrivingHudEffects) {
+        if (car.FreeWheelingDuration > 0) hud.effects |= EffectFreewheel;
+        if (car.EngineTurboRatio > 0.0f || car.BonusModeIsTurbo) hud.effects |= EffectTurbo;
+    }
+#if DEPENDENCY_VEHICLESTATE
+    if (S_DrivingHudWheelSlip || S_DrivingHudEffects) {
+        auto vis = VehicleState::ViewingPlayerState();
+        if (vis !is null) DrivingHud_ReadLiveDetails(hud, vis);
+    }
+#endif
+    return true;
+#else
 #if DEPENDENCY_VEHICLESTATE
     auto vis = VehicleState::ViewingPlayerState();
     if (vis is null) return false;
@@ -145,32 +174,54 @@ bool DrivingHud_ReadLocal(DrivingHudSample@ hud) {
     hud.speed = vis.WorldVel.Length() * 3.6f;
     hud.rpm = VehicleState::GetRPM(vis);
     hud.gear = vis.CurGear;
-    if (S_DrivingHudWheelSlip)
-        hud.wheelSlip = vec4(vis.FLSlipCoef, vis.FRSlipCoef, vis.RLSlipCoef, vis.RRSlipCoef) * 100.0f;
-    if (S_DrivingHudEffects) {
-#if TURBO
-        auto race = CurrentRace();
-        if (race !is null && race.GameTerminals.Length == 1 && race.GameTerminals[0] !is null) {
-            auto car = cast<CTrackManiaPlayer>(race.GameTerminals[0].ControlledPlayer);
-            if (car !is null && car.FreeWheelingDuration > 0) hud.effects |= EffectFreewheel;
-        }
-        // The Turbo game can report multiple boost levels in this byte.
-        if (vis.m_vis !is null && Dev::GetOffsetUint8(vis.m_vis, 0x1A0) > 0) hud.effects |= EffectTurbo;
-#else
-        hud.effects = vis.ActiveEffects & 31;
-        if (vis.TurboActive) hud.effects |= EffectTurbo;
-#endif
-    }
+    DrivingHud_ReadLiveDetails(hud, vis);
     return true;
 #else
     return false;
+#endif
+#endif
+}
+
+#if DEPENDENCY_VEHICLESTATE
+void DrivingHud_ReadLiveDetails(DrivingHudSample@ hud, CSceneVehicleVisState@ vis) {
+    if (vis.m_vis is null) return;
+    if (S_DrivingHudWheelSlip)
+        hud.wheelSlip = vec4(vis.FLSlipCoef, vis.FRSlipCoef, vis.RLSlipCoef, vis.RRSlipCoef) * 100.0f;
+    if (!S_DrivingHudEffects) return;
+#if TURBO
+    hud.effects |= vis.ActiveEffects & EffectFreewheel;
+    if (vis.TurboActive) hud.effects |= EffectTurbo;
+#else
+    hud.effects |= vis.ActiveEffects & 31;
+    if (vis.TurboActive) hud.effects |= EffectTurbo;
+#endif
+}
+#endif
+
+// Read the watched ghost's own visual state, never the driver's local car.
+// These field layouts match Openplanet's bundled VehicleState wrappers.
+void DrivingHud_ReadGhostEffects(DrivingHudSample@ hud, uint64 vis, bool hasRecordedBoost) {
+    if (!S_DrivingHudEffects || vis == 0) return;
+#if TURBO
+    hud.effects |= SafeU32(vis + 0x1B8) & EffectFreewheel;
+    if (!hasRecordedBoost && (SafeU32(vis + 0x1A0) & 255) != 0) hud.effects |= EffectTurbo;
+#else
+    hud.effects |= SafeU32(vis + 0x630) & 31;
+    if (!hasRecordedBoost && Dev::SafeReadFloat(vis + 0x824) == 1.0f) hud.effects |= EffectTurbo;
 #endif
 }
 
 void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
     hud.estimatedSlip = true;
+#if TURBO
+    if (turboWatchLogFollowing) TurboWatchLog_Once("HUD | before recorded input lookup");
+#endif
     int time = RecordedInputTime(ghost);
     auto run = time >= 0 ? FindRecordedInputRun(ghost) : null;
+    bool hasRecordedBoost = false;
+#if TURBO
+    if (turboWatchLogFollowing) TurboWatchLog_Once(run is null ? "HUD | recorded input unavailable" : "HUD | recorded input available");
+#endif
     if (run !is null) {
         // The game clock can advance a little past the last frame after the ghost finishes.
         time = Math::Min(time, int(run["timeMs"]));
@@ -190,17 +241,23 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         auto telemetry = run.HasKey("vehicle") ? run["vehicle"] : null;
         uint vehicleIndex;
         auto vehicle = RecordedEntryAt(telemetry, time, vehicleIndex);
-        if (vehicle !is null && time - int(vehicle["timeMs"]) <= 250) {
+        int vehicleMaxAge = run.HasKey("vehicleMaxAge") ? int(run["vehicleMaxAge"]) : 250;
+        if (vehicle !is null && time - int(vehicle["timeMs"]) <= vehicleMaxAge) {
             hud.speed = float(vehicle["speed"]);
             hud.rpm = float(vehicle["rpm"]);
             if (S_DrivingHudWheelSlip) {
+                if (vehicle.HasKey("wheelContact")) {
+                    hud.wheelContact = int(vehicle["wheelContact"]);
+                    hud.wheelSliding = uint(vehicle["wheelSliding"]);
+                }
                 if (vehicle.HasKey("wheelSlip")) {
                     uint slip = uint(vehicle["wheelSlip"]);
                     hud.wheelSlip = vec4(float(slip & 255), float((slip >> 8) & 255),
                         float((slip >> 16) & 255), float(slip >> 24));
                 }
             }
-            if (S_DrivingHudGear && time - int(vehicle["timeMs"]) <= 150 && vehicle.HasKey("estimatedGear")) {
+            if (S_DrivingHudGear && time - int(vehicle["timeMs"]) <= Math::Max(150, vehicleMaxAge - 150)
+                && vehicle.HasKey("estimatedGear")) {
                 int estimate = int(vehicle["estimatedGear"]);
                 if (estimate > 0 && estimate <= 12) {
                     // Older decodes carried only the estimate. Give them a conservative fixed tint.
@@ -229,16 +286,38 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
                 hud.gear = DrivingHud_NearbyGear(telemetry, vehicleIndex, time, hud.speed);
                 if (hud.gear > 0) hud.gearConfidence = 0.20f;
             }
-            if (S_DrivingHudEffects && vehicle.HasKey("turbo") && bool(vehicle["turbo"]))
-                hud.effects |= EffectTurbo;
+            hasRecordedBoost = vehicle.HasKey("turbo");
+            if (S_DrivingHudEffects && hasRecordedBoost && bool(vehicle["turbo"])) hud.effects |= EffectTurbo;
         }
     }
 #if TURBO
-    if (hud.speed < 0 && !hud.vehicleDataEnded) hud.speed = TurboGhostSpeed(ghost);
+    // Recorded data can render immediately. Give the engine a few ticks to attach the camera
+    // before sampling the newly active ghost's live vehicle.
+    if (!g_scrubDragging && !hud.vehicleDataEnded && CamTarget_GhostHasVis(ghost)
+        && (!g_specActive || g_specInstId != ghost.instId || Time::Now - g_specAttachedAt >= 150)) {
+        if (S_DrivingHudEffects || hud.rpm < 100 || hud.speed < 0) {
+            uint64 vis = TimeCtl_TurboGhostRenderState(ghost);
+            if (vis != 0) {
+                try {
+                    DrivingHud_ReadGhostEffects(hud, vis, hasRecordedBoost);
+                    if (hud.rpm < 100) {
+                        float rpm = Dev::SafeReadFloat(uint(vis + 0x18C));
+                        if (rpm >= 100 && rpm <= 30000) hud.rpm = rpm;
+                    }
+                } catch {}
+            }
+        }
+        if (hud.speed < 0) {
+            if (turboWatchLogFollowing) TurboWatchLog_Once("HUD | before live ghost speed");
+            hud.speed = TurboGhostSpeed(ghost);
+            if (turboWatchLogFollowing) TurboWatchLog_Once("HUD | live ghost speed read returned");
+        }
+    }
 #else
     uint64 vis = hud.vehicleDataEnded ? 0 : FindGhostVehicle(ghost);
     if (vis != 0) {
         try {
+            if (!g_scrubDragging) DrivingHud_ReadGhostEffects(hud, vis, hasRecordedBoost);
             if (hud.speed < 0) {
                 uint64 velocity = vis + O_GhostVis_WorldVelocity;
                 hud.speed = vec3(Dev::SafeReadFloat(velocity), Dev::SafeReadFloat(velocity + 4),
@@ -258,7 +337,7 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
     }
 #endif
     if (S_DrivingHudGear && run !is null && LooksLikeGhostFile(ghost.source)
-        && ghost.recordedLeaderboardPath.Length > 0 && run.HasKey("capturedGears")) {
+        && run.HasKey("capturedGears")) {
         auto captured = RecordedEntryAt(run["capturedGears"], time);
         if (captured !is null) {
             int gear = int(captured["gear"]);
@@ -275,7 +354,10 @@ void DrivingHud_ReadGhost(PluginGhost@ ghost, DrivingHudSample@ hud) {
         ghost.hudGearTime = time;
         ghost.hudGearFromSpeed = false;
     }
-    if (!hud.hasInputs) hud.source = "Ghost inputs unavailable";
+    if (!hud.hasInputs) {
+        if (standaloneInputJob is ghost || leaderboardInputJob is ghost) hud.source = "Loading replay data";
+        else hud.source = run !is null && run.HasKey("vehicle") ? "Ghost telemetry" : "Ghost inputs unavailable";
+    }
     else if (hud.vehicleDataEnded) hud.source = "Recorded inputs only";
 }
 
@@ -393,8 +475,11 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     if (S_DrivingHudGear) {
         bool gearKnown = hud.gear > 0 && hud.gear <= 12;
         vec4 color = gearKnown ? HudText : HudMuted;
-        if (gearKnown && hud.gearConfidence >= 0.0f)
-            color = Math::Lerp(vec4(0.98f, 0.66f, 0.34f, 1.0f), vec4(0.56f, 0.94f, 0.83f, 1.0f), hud.gearConfidence);
+        if (gearKnown && hud.gearConfidence >= 0.0f) {
+            // A well-matched replay estimate tops out around 65 in the gear estimator.
+            float tint = Math::Clamp((hud.gearConfidence - 0.15f) / 0.50f, 0.0f, 1.0f);
+            color = Math::Lerp(vec4(0.98f, 0.66f, 0.34f, 1.0f), vec4(0.56f, 0.94f, 0.83f, 1.0f), tint);
+        }
         if (gearKnown || !hud.vehicleDataEnded)
             draw.AddText(pos + vec2(column, rowY + 3) * scale, color, gearKnown ? "G" + hud.gear : "G–", null, 20 * scale);
         column += 73;
@@ -419,12 +504,23 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     if (S_DrivingHudWheelSlip) {
         const array<string> labels = {"FL", "FR", "RL", "RR"};
         float row = pos.y + (headerHeight - 21) * scale;
-        draw.AddText(vec2(pos.x + 12 * scale, row), HudMuted, hud.estimatedSlip ? "Slip est." : "Slip", null, 13 * scale);
+        bool hasSlipEstimate = hud.wheelSlip.x <= 254 && hud.wheelSlip.x >= 0
+            || hud.wheelSlip.y <= 254 && hud.wheelSlip.y >= 0
+            || hud.wheelSlip.z <= 254 && hud.wheelSlip.z >= 0
+            || hud.wheelSlip.w <= 254 && hud.wheelSlip.w >= 0;
+        bool showSliding = hud.estimatedSlip && !hasSlipEstimate && hud.wheelContact >= 0;
+        string label = showSliding ? "Slide" : (hud.estimatedSlip ? "Slip est." : "Slip");
+        draw.AddText(vec2(pos.x + 12 * scale, row), HudMuted, label, null, 13 * scale);
         for (uint i = 0; i < 4; i++) {
             float value = hud.wheelSlip[i];
             bool available = value >= 0.0f && value <= 254.0f;
             string reading = available ? Text::Format("%.0f%%", value) : "--";
             vec4 color = available ? Math::Lerp(HudMuted, HudBrake, Math::Clamp(value / 60.0f, 0.0f, 1.0f)) : HudMuted;
+            if (showSliding && (uint(hud.wheelContact) & (1 << i)) != 0) {
+                bool sliding = (hud.wheelSliding & (1 << i)) != 0;
+                reading = sliding ? "Yes" : "No";
+                if (sliding) color = HudBrake;
+            }
             draw.AddText(vec2(pos.x + (69 + i * 55) * scale, row), color, labels[i] + " " + reading, null, 13 * scale);
         }
     }
@@ -451,8 +547,10 @@ void DrawDrivingHud() {
     PluginGhost@ target;
     if (g_scrubDragging && Scrubber_GhostAlive()) @target = g_scrubGhost;
     if (target is null && g_specActive) @target = Ghosts_FindByInstId(g_specInstId);
-    if (target is null && Scrubber_GhostAlive() && (g_scrubDragging || g_scrubGhost.Controlled()))
+#if !TURBO
+    if (target is null && Scrubber_GhostAlive() && g_scrubGhost.Controlled())
         @target = g_scrubGhost;
+#endif
     DrivingHudSample hud;
     if (target !is null) {
         if (!S_ShowGhostInputs) {
