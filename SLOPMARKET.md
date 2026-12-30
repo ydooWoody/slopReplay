@@ -2,6 +2,7 @@
 
 Study a faster run from the driver's seat. Follow a ghost, pause before a corner and replay the same section to compare lines and inputs.
 
+- Compare your PB with another ghost and click one of your three biggest sector losses to watch it at half speed.
 - Drag the timeline or use playback controls to revisit a section.
 - Switch between ghosts and save bookmarks for key moments.
 - Inspect steering, pedals, speed, RPM and gear when the recording contains the data.

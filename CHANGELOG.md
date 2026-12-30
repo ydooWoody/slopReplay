@@ -2,6 +2,12 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.8.0
+
+- Rank up to three PB losses in Compare splits with lap labels and separate sector and cumulative gaps.
+- Click a loss for half-speed playback with a one-second lead-in. Keep Linked or Solo mode, loop marks and bookmarks.
+- Check map, title, vehicle compatibility and checkpoint timing before ranking.
+
 ## 1.7.1
 
 - Restore compilation on Trackmania Turbo with Openplanet 1.27.5. The HUD uses the player car for boost and freewheel and keeps wheel slip from VehicleState.
