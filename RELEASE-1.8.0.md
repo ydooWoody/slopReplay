@@ -14,4 +14,4 @@ Install from slopMarket or close the game and replace slopReplay.op in your Open
 
 ![Stadium E05 showing the three largest PB losses against the Author ghost on laps 14 and 15](https://raw.githubusercontent.com/ydooWoody/slopReplay/v1.8.0/docs/sector-losses.jpg)
 
-**Test coverage** — Verified ranked losses and half-speed seeking in Linked and Solo on ManiaPlanet. The plugin loaded in Trackmania Turbo under Openplanet 1.29.20. Sector seeking in Turbo remains unverified in game.
+**Live testing** — On ManiaPlanet Stadium E05 and Trackmania Turbo #001, we verified ranked losses and 0.5× playback in both Linked and Solo. On #001, a 32.253 PB lost time in three sectors against a 32.213 ghost and beat Gold in every sector. Compare splits correctly showed no losses against Gold.
