@@ -90,25 +90,31 @@ void Analysis_DrawCompare(PluginGhost@ ghost) {
     UI::SetNextWindowPos(int(anchor.x), int(anchor.y - 5.0f), UI::Cond::Always, 0, 1);
     if (!UI::BeginPopup("analysis-compare-popup")) return;
     auto members = Ghosts_ViewerRows();
-    if (analysisReference is ghost || members.FindByRef(analysisReference) < 0) @analysisReference = null;
+    if (analysisReference is ghost || members.FindByRef(analysisReference) < 0
+        || !Lock_IsMember(analysisReference) || Ghosts_SameReplay(ghost, analysisReference)) @analysisReference = null;
     string preview = analysisReference is null ? "Choose a reference ghost" : analysisReference.DisplayName();
     if (UI::BeginCombo("##analysis-reference", preview)) {
         for (uint i = 0; i < members.Length; i++) {
             auto other = members[i];
             if (other is ghost || Ghosts_SameReplay(ghost, other) || !Lock_IsMember(other)
                 || other.raceTime == 0 || other.raceTime == 0xffffffff) continue;
-            if (UI::Selectable(other.DisplayName() + "\\$z  " + FormatTime(other.raceTime) + "##compare" + i,
+            if (UI::Selectable((other.sectorPB ? "PB  " : "") + other.DisplayName() + "\\$z  " + FormatTime(other.raceTime) + "##compare" + i,
                 other is analysisReference)) @analysisReference = other;
         }
         UI::EndCombo();
     }
     if (analysisReference !is null) {
+        SectorReview review;
+        string reason = Sector_Check(ghost, analysisReference, review);
+        if (reason == "") Sector_Draw(ghost, review);
+        else UI::TextDisabled(reason);
+        UI::TextDisabled("Watched time    /    Cumulative vs reference");
         auto result = GhostResult(ghost.ghost);
         auto baseline = GhostResult(analysisReference.ghost);
         if (result !is null && baseline !is null && result.Checkpoints.Length > 0
             && result.Checkpoints.Length == baseline.Checkpoints.Length) {
-            bool expanded = result.Checkpoints.Length > 8;
-            if (expanded) UI::BeginChild("##split-list", vec2(0, 180), false);
+            bool expanded = result.Checkpoints.Length > 4;
+            if (expanded) UI::BeginChild("##split-list", vec2(0, 120), false);
             for (uint i = 0; i < result.Checkpoints.Length; i++) {
                 int time = result.Checkpoints[i];
                 int otherTime = baseline.Checkpoints[i];
@@ -132,8 +138,10 @@ void Analysis_DrawInputSnapshot(PluginGhost@ ghost) {
     if (timeMs < 0 || uint(timeMs) > ghost.raceTime) return;
     UI::Text(ghost.DisplayName() + "\\$z    " + FormatTime(uint(timeMs)));
     auto run = FindRecordedInputRun(ghost);
-    auto input = run is null ? null : RecordedSampleAt(run, timeMs);
-    if (input is null) {
+    bool recorded = run !is null && run.HasKey("inputs") && run.HasKey("timeMs")
+        && int(run["timeMs"]) >= timeMs && (!run.HasKey("inputEndMs") || int(run["inputEndMs"]) >= timeMs);
+    auto input = recorded ? RecordedSampleAt(run, timeMs) : null;
+    if (input is null || !input.HasKey("steer") || !input.HasKey("throttle") || !input.HasKey("brake")) {
         UI::TextDisabled("Recorded inputs unavailable at this time");
         return;
     }
@@ -141,12 +149,12 @@ void Analysis_DrawInputSnapshot(PluginGhost@ ghost) {
     int throttle = int(Math::Round(Math::Clamp(float(input["throttle"]), 0.0f, 1.0f) * 100.0f));
     int brake = int(Math::Round(Math::Clamp(float(input["brake"]), 0.0f, 1.0f) * 100.0f));
     string steering = steer == 0 ? "Centered" : (steer < 0 ? "Left " : "Right ") + int(Math::Abs(steer)) + "%";
-    UI::Text(steering + "    Throttle " + throttle + "%    Brake " + brake + "%");
+    UI::Text("Recorded: " + steering + "    Throttle " + throttle + "%    Brake " + brake + "%");
 }
 
 void Analysis_DrawSplit(PluginGhost@ ghost, const string &in label, int time, int referenceTime) {
     int gap = time - referenceTime;
-    string delta = (gap < 0 ? "-" : "+") + FormatTime(uint(Math::Abs(gap)));
+    string delta = Sector_Delta(gap);
     if (UI::Button(label)) {
         // Checkpoint comparison needs independently held clocks.
         analysisLoopEnabled = false;

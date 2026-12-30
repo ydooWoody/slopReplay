@@ -450,6 +450,7 @@ Json::Value@ ReplayGbx_ReadInputs(ReplayGbxBody@ body, uint finishMs, ReplayGbxG
     uint startAt = span is null ? 0 : span.start + 16 + body.U32(span.start + 12);
     uint limit = span is null ? uint(body.bytes.Length) : span.end;
     uint recordedDuration = span is null ? 0 : span.eventsMs;
+    uint inputEnd = 0;
     for (uint i = startAt; i + 12 <= limit; i++) {
         if ((i & 32767) == 32767) yield();
         // The skippable CGameCtnGhost chunk gives us an independent bound for every control event.
@@ -460,6 +461,7 @@ Json::Value@ ReplayGbx_ReadInputs(ReplayGbxBody@ body, uint finishMs, ReplayGbxG
         auto found = ReplayGbx_ReadControls(body, start, start + length, recordedDuration);
         if (found !is null) {
             if (events !is null) return null;
+            inputEnd = body.U32(start + 4);
             @events = found;
         }
         i += 11 + length;
@@ -516,6 +518,7 @@ Json::Value@ ReplayGbx_ReadInputs(ReplayGbxBody@ body, uint finishMs, ReplayGbxG
     }
     auto run = Json::Object();
     run["timeMs"] = finishMs;
+    run["inputEndMs"] = inputEnd;
     run["steeringNormalized"] = true;
     run["inputs"] = samples;
     auto counts = Json::Array();

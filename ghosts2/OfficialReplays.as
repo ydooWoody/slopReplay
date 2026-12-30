@@ -155,7 +155,7 @@ void OfficialReplay_Open(LbEntry@ row, const string &in uid) {
     string path = IO::FromUserGameFolder("Replays/" + replayName);
     auto header = IO::FileExists(path) ? SavedReplays_ReadHeader(path) : null;
     if (header !is null && header.mapUid == uid) {
-        LoadReplayInner(path, true, row.score);
+        LoadReplayInner(path, true, row.score, uid, false, OfficialBoard_Title());
         return;
     }
     if (Time::Now < officialDownloadRetryAt || row.url.Length == 0) return;
@@ -197,6 +197,8 @@ void OfficialReplay_Open(LbEntry@ row, const string &in uid) {
         return;
     }
 
+    added.sectorMap = uid;
+    added.sectorTitle = OfficialBoard_Title().ToLower();
     if (!IO::FileExists(path)) {
         auto save = dfm.Replay_Save(wstring(replayName), map, added.ghost);
         if (save !is null) {

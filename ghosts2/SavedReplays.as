@@ -2,6 +2,7 @@ class SavedReplay {
     string path;
     string relativePath;
     string mapUid;
+    string recordedTitle;
     string car;
     bool carChecked;
     uint time = 0xffffffff;
@@ -90,6 +91,22 @@ SavedReplay@ SavedReplays_ReadHeader(const string &in path) {
                 }
                 if (version >= 2 && chunk.GetPosition() + 4 <= size && chunk.GetPosition() + 4 <= 1024)
                     row.time = chunk.ReadUInt32();
+                // Version 8 stores driver name, login and a lookback title ID.
+                if (version == 8) {
+                    for (uint field = 0; field < 2; field++) {
+                        if (chunk.GetPosition() + 4 > Math::Min(size, 1024)) return row;
+                        uint bytes = chunk.ReadUInt32();
+                        if (bytes > 512 || chunk.GetPosition() + bytes > Math::Min(size, 1024)) return row;
+                        chunk.Seek(chunk.GetPosition() + bytes);
+                    }
+                    if (chunk.GetPosition() + 9 > Math::Min(size, 1024)) return row;
+                    chunk.ReadUInt8(); // replay flag before the title token
+                    uint token = chunk.ReadUInt32();
+                    uint bytes = chunk.ReadUInt32();
+                    if ((token == 0x40000000 || token == 0x80000000) && bytes <= 128
+                        && chunk.GetPosition() + bytes <= Math::Min(size, 1024))
+                        row.recordedTitle = chunk.ReadString(bytes).ToLower();
+                }
                 return row;
             }
             start += size;

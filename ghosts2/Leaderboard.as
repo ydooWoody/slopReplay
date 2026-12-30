@@ -596,6 +596,9 @@ void LbLoadInner(uint rank, bool watch, bool stageOnly) {
         SetStatus("Could not add the ghost " + label + AddRejectedWhy(), true, true);
         return;
     }
+    added.sectorMap = g_loadForMapUid;
+    added.sectorTitle = Sector_Title();
+    added.sectorPB = e.login.Length > 0 && e.login == GetLocalLogin();
     added.leaderboardKey = key;
     added.recordedLeaderboardLogin = e.login;
     added.leaderboardInputUrl = e.url;

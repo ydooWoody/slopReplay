@@ -215,7 +215,8 @@ void Load_ReplayFileCoro(const string &in request) {
     LoadEnd();
 }
 
-void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "", bool watch = false) {
+void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime = 0, const string &in replayUid = "", bool watch = false,
+    const string &in originalTitle = "") {
     if (!LoadStillWanted()) return;
     SavedReplay@ header;
     if (reviewSaved) {
@@ -294,6 +295,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
     }
     if (!LoadStillWanted()) return;
     auto tracked = Ghosts_Add(g, path, false, 0, capturedDuration);
+    if (tracked !is null && header !is null) Sector_File(tracked, header);
     if (tracked !is null) {
         if (reviewSaved) {
             string mapUid = CurrentMapUid();
@@ -343,6 +345,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             @header = SavedReplays_ReadHeader(path);
             decodeReplay = header !is null && header.mapUid == g_loadForMapUid;
         }
+        if (header is null && path.ToLower().EndsWith(".replay.gbx")) @header = SavedReplays_ReadHeader(path);
         string savedToken = decodeReplay ? LegacySavedReplayToken(path) : "";
         for (uint i = 0; i < task.Ghosts.Length; i++) {
             auto g = task.Ghosts[i];
@@ -350,6 +353,8 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
             if (expectedTime > 0 && ScriptGhostTime(g) != expectedTime) continue;
             auto tracked = Ghosts_Add(g, path);
             if (tracked is null) continue;
+            if (header !is null) Sector_File(tracked, header);
+            if (originalTitle.Length > 0) tracked.sectorTitle = originalTitle.ToLower();
             if (decodeReplay) BindSavedReplayInputs(tracked, path, savedToken);
             if (first is null) @first = tracked;
             added++;
@@ -479,6 +484,11 @@ CGameGhostScript@ Turbo_FindOwnGhost() {
 
 PluginGhost@ Load_AddGhost(CGameGhostScript@ ghost, const string &in source, bool watch) {
     auto added = Ghosts_Add(ghost, source);
+    if (added !is null) {
+        added.sectorMap = g_loadForMapUid;
+        added.sectorTitle = Sector_Title();
+        added.sectorPB = source == "PB" || source.StartsWith("PB (");
+    }
     if (watch) Spectate_Queue(added);
     return added;
 }

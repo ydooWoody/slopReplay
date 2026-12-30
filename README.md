@@ -67,3 +67,12 @@ Based on Ghosts++ by XertroV. The upstream license is inside the `.op`.
 The #009 recreation is by Mebe12 and comes from STM Ghost Injector.
 
 The input pad follows Miss's Dashboard gamepad layout. [Dashboard source and license](https://github.com/codecat/tm-dashboard)
+
+### Review PB losses
+
+Use **Watch my PB** and load a comparison ghost on the same map. In the scrubber open **Details → Compare splits** and select that ghost. You can also watch the comparison ghost and select your PB as the reference. The top three losses appear automatically when both records are compatible.
+
+- **Sector** is the PB's extra time since the previous crossing. **Cumulative** is its gap at the end of that sector. Both are PB minus comparison, even if you are watching the other ghost. Equal losses appear in race order.
+- Click the sector name to play at half speed from one second before its start on the watched clock. **Linked** keeps ghosts on that clock. **Solo** changes only the watched ghost. Active looping stops, with both marks and all bookmarks preserved. Use the normal speed control to return to 1×.
+- The original CP buttons still pause the two runs independently at their respective crossings. Those rows show watched time and cumulative gap to the selected reference.
+- Ranking needs a known PB, matching map and title, compatible vehicle and complete ordered race splits. Crossings are paired by race order across laps. The result API does not identify physical checkpoint blocks, so identical crossing counts cannot prove identical paths on alternate-route maps. Input samples and speed estimates never supply checkpoint times.

@@ -1,6 +1,9 @@
 // Retained ghost state: what slopReplay++ put into the race, and putting it back when the mode wipes it.
 
 class PluginGhost {
+    // Provenance from the loader, never inferred from nickname or finish time.
+    string sectorMap, sectorTitle;
+    bool sectorPB;
     string leaderboardKey;
     string leaderboardInputUrl;
     string recordedLeaderboardPath;
