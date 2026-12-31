@@ -60,11 +60,7 @@ void DrivingEffects_Draw(UI::DrawList@ draw, const vec2 &in topCenter, float sca
         if (height >= 5.0f * scale) {
             const string label = DrivingEffectLabels[i];
             float fontSize = 15.0f * scale;
-#if TURBO
-            float textWidth = Draw::MeasureString(label, null, fontSize).x;
-#else
             float textWidth = UI::MeasureString(label, null, fontSize).x;
-#endif
             float width = textWidth + 32.0f * scale;
             float x = topCenter.x - width * 0.5f;
             vec4 card(x, y, width, height);

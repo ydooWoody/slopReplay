@@ -35,7 +35,7 @@ void ReplayGear_ReadSidecar(Json::Value@ run, const string &in path, const strin
         string bytes = replay.Read(size).ReadString(size);
         if (bytes.Length != size || Crypto::Sha256(bytes).ToLower() != digest) return;
         run["capturedGears"] = changes;
-        trace("Verified captured gear sidecar | finish ms " + finish + " | changes " + changes.Length);
+        ReplayTrace("Verified captured gear sidecar | finish ms " + finish + " | changes " + changes.Length);
     } catch {
         warn("Could not read the captured gear sidecar for this replay.");
     }

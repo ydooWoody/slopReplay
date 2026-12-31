@@ -7,7 +7,7 @@ const string PluginVersion = Meta::ExecutingPlugin().Version;
 const string MenuTitle = "\\$dd5" + Icons::HandPointerO + "\\$z " + PluginName;
 
 void Main() {
-    trace("slopReplay++ loaded");
+    ReplayTrace("slopReplay++ loaded");
     g_lockAll = S_ScrubLockDefault;
     Spectate_SyncDefaultCameras();
 #if DEV
@@ -33,6 +33,9 @@ void Update(float dt) {
 #endif
     AutoLoad_Update();
     TimeCtl_Update(dt);
+#if MP4 || TURBO
+    ReplayPad_Update();
+#endif
 #if TURBO
     if (logUpdate) TurboWatchLog_Step("Update | before analysis and gear capture");
 #endif
@@ -44,6 +47,9 @@ void Update(float dt) {
     if (logUpdate) TurboWatchLog_Step("Update | before camera");
 #endif
     CamTarget_Update();
+#if MP4 || TURBO
+    ReplayMouse_Update();
+#endif
     UpdateCheck_Update();
 #if TURBO
     if (logUpdate) TurboWatchLog_Step("Update | complete");
@@ -55,6 +61,9 @@ void OnDestroyed() { Cleanup(); }
 void OnDisabled() { Cleanup(); }
 
 void Cleanup() {
+#if MP4 || TURBO
+    ReplayMouse_Release();
+#endif
 #if TURBO
     TurboWatchLog_Once("Plugin shutdown entered");
     TurboReplayTransport_Stop();
@@ -119,14 +128,14 @@ void RenderInterface() {
     if (g_moveWindow) { g_moveWindow = false; UI::SetNextWindowPos(g_moveWindowTo.x, g_moveWindowTo.y, UI::Cond::Always); }
     if (UI::Begin(MenuTitle, S_ShowWindow)) {
         DrawUpdateBanner();
-        if (g_specQueued !is null) {
-            UI::TextWrapped(Spectate_QueuedHint());
+        if (g_specQueued !is null || Spectate_CarryActive()) {
+            UI::TextWrapped(g_specQueued is null ? g_specStatus : Spectate_QueuedHint());
             if (Spectate_QueuedCanRestart()) {
                 if (UI::Button("Restart and watch##queued")) Spectate_RestartQueued();
                 AddSimpleTooltip("Restart your current attempt and follow this ghost.");
                 UI::SameLine();
             }
-            if (UI::Button("Cancel follow##queued")) @g_specQueued = null;
+            if (UI::Button("Cancel follow##queued")) Spectate_CancelQueued();
         }
         // MP4 Openplanet: UI::BeginTabBar returns void (not bool as in TM2020)
         UI::BeginTabBar("g2-tabs");

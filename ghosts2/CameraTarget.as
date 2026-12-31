@@ -114,6 +114,17 @@ string TurboCamKind(CGameControlCamera@ cam) {
 CGameControlCamera@ turboFollowCamera;
 uint turboFollowMobil;
 uint turboPreviousFollowMobil;
+bool g_turboCamVerified;
+uint64 g_turboCamMismatchAt;
+string g_turboCamStatus = "Waiting for camera";
+
+bool CamTarget_TurboVerify(int expectedIndex) {
+    auto master = TurboCamsMaster();
+    if (master is null || expectedIndex < 0 || uint(expectedIndex) >= master.ManagedCams.Length
+        || master.CurrentCam != uint(expectedIndex) || turboFollowMobil == 0) return false;
+    auto camera = master.ManagedCams[uint(expectedIndex)];
+    return camera !is null && camera is turboFollowCamera && camera.FollowedGameMobilId == turboFollowMobil;
+}
 
 void CamTarget_ReleaseTurboFollow() {
     if (turboFollowCamera is null) return;
@@ -307,7 +318,7 @@ bool CamTarget_InstallHook() {
     }
     @g_camHook = Dev::Hook(ptr, 0, "OnCameraResolveTarget", Dev::PushRegisters::SSE);
     if (g_camHook is null) { g_camLastErr = "Dev::Hook (camera) failed"; warn("slopReplay++: " + g_camLastErr); return false; }
-    trace("slopReplay++: camera target hook installed at " + Text::FormatPointer(ptr));
+    ReplayTrace("slopReplay++: camera target hook installed at " + Text::FormatPointer(ptr));
     return true;
 #endif
 }
@@ -408,7 +419,11 @@ void CamTarget_Update() {
         return;
     }
     if (turboWatchLogFollowing) TurboWatchLog_Once("Checking track camera override");
-    if (id == CamId_None || Turbo_ActiveTrackCamera().Length != 0) {
+    string trackCamera = id == CamId_None ? "" : Turbo_ActiveTrackCamera();
+    if (id == CamId_None || trackCamera.Length != 0) {
+        g_turboCamVerified = false;
+        g_turboCamMismatchAt = 0;
+        g_turboCamStatus = trackCamera.Length > 0 ? "Native track camera (follow resumes afterward)" : "Waiting for ghost camera target";
         TurboChase_Release();
         CamTarget_ReleaseTurboFollow();
         CamTarget_ReleaseTurboNumberedCam();
@@ -421,10 +436,14 @@ void CamTarget_Update() {
         int index = CamTarget_TurboCamIndex("Free");
         if (index < 0 || !CamTarget_ApplyTurbo(id, index)
             || !TurboChase_Update(Ghosts_FindByInstId(id), g_turboSpectateCam == TurboGhostChaseClose)) {
+            g_turboCamVerified = false;
+            g_turboCamStatus = "Waiting for experimental camera";
             TurboChase_Release();
             g_camLastErr = "ghost chase could not read the ghost pose";
         } else {
             g_camLastErr = "";
+            g_turboCamVerified = true;
+            g_turboCamStatus = "Experimental chase";
             if (turboWatchLogFollowing) TurboWatchLog_Once("Custom chase camera ready");
         }
         return;
@@ -433,10 +452,35 @@ void CamTarget_Update() {
     // The camera kind has to be re-asserted too: leaving the spectated car re-selects the race camera.
     int index = g_turboSpectateCam.Length == 0 ? -1 : CamTarget_TurboCamIndex(g_turboSpectateCam);
     if (turboWatchLogFollowing) TurboWatchLog_Once("Binding ghost to managed camera");
+    bool cameraApplied = false;
     if ((index >= 0 || g_turboSpectateCam.Length == 0) && CamTarget_ApplyTurbo(id, index)) {
         if (turboWatchLogFollowing) TurboWatchLog_Once("Selecting managed camera");
-        CamTarget_SetTurboCamKind(g_turboSpectateCam);
-        if (turboWatchLogFollowing) TurboWatchLog_Once("Managed camera ready");
+        cameraApplied = CamTarget_SetTurboCamKind(g_turboSpectateCam);
+        if (turboWatchLogFollowing && cameraApplied) TurboWatchLog_Once("Managed camera ready");
+    }
+    // Selecting a managed camera may reset the target just written before it.
+    // Read the current slot and target back after the switch, and bind once
+    // more if needed. Never write into an unrelated/native track-camera slot.
+    if (cameraApplied && index >= 0 && !CamTarget_TurboVerify(index)) {
+        auto master = TurboCamsMaster();
+        if (master !is null && master.CurrentCam == uint(index)) CamTarget_ApplyTurbo(id, index);
+    }
+    g_turboCamVerified = cameraApplied && (index >= 0 ? CamTarget_TurboVerify(index) : false);
+    bool numbered = TurboNumberedCameras.Find(g_turboSpectateCam) >= 0;
+    if (g_turboCamVerified) {
+        g_turboCamMismatchAt = 0;
+        g_turboCamStatus = numbered ? "Follow target bound: " + g_turboSpectateCam : "Free camera";
+    } else {
+        if (g_turboCamMismatchAt == 0) g_turboCamMismatchAt = Time::Now;
+        g_turboCamStatus = "Waiting for camera target: " + g_turboSpectateCam;
+        if (numbered && g_turboSpectateCam != "Cam 1" && CamTarget_TurboCamIndex("Cam 1") >= 0
+            && (Time::Now < g_specPadCameraRecoverUntil || Time::Now - g_turboCamMismatchAt >= 500)) {
+            g_turboSpectateCam = "Cam 1";
+            g_turboCamMismatchAt = 0;
+            g_turboCamStatus = "Rebinding follow camera: Cam 1";
+        } else if (Time::Now - g_turboCamMismatchAt >= 1800) {
+            g_turboCamStatus = "Camera not following - Stop and Watch again";
+        }
     }
 #endif
 }
@@ -447,6 +491,9 @@ void CamTarget_Clear() {
     CamTarget_ReleaseTurboFollow();
     CamTarget_ReleaseTurboNumberedCam();
     g_turboTrackCameraChecked = 0;
+    g_turboCamVerified = false;
+    g_turboCamMismatchAt = 0;
+    g_turboCamStatus = "Waiting for camera";
 #endif
     g_camWantId = CamId_None;
     g_camForcedId = CamId_None;

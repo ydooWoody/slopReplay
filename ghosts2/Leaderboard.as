@@ -491,7 +491,7 @@ int Lb_QueryTurboBuddyRecords(CGameScoreAndLeaderBoardManagerScript@ scores, MwI
     }
     if (task.IsProcessing) task.Cancel();
     else if (!ready && LbFetchStillWanted())
-        trace("slopReplay++: friends records query " + tostring(task.ErrorType) + " (" + task.ErrorCode + "): " + string(task.ErrorDescription));
+        ReplayTrace("slopReplay++: friends records query " + tostring(task.ErrorType) + " (" + task.ErrorCode + "): " + string(task.ErrorDescription));
     scores.ReleaseTaskResult(task.Id);
     return ready ? added : -1;
 }

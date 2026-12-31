@@ -332,9 +332,9 @@ bool TimeCtl_InstallHook() {
     }
     if (g_clockHook is null) {
         g_timeCtlLastErr = "exact Turbo clock hook unavailable";
-        trace("slopReplay++: " + g_timeCtlLastErr);
+        warn("slopReplay++: " + g_timeCtlLastErr);
     } else {
-        trace("slopReplay++: Turbo playback clock hook installed at " + Text::FormatPointer(ptr));
+        ReplayTrace("slopReplay++: Turbo playback clock hook installed at " + Text::FormatPointer(ptr));
     }
     return true;
 #else
@@ -350,7 +350,7 @@ bool TimeCtl_InstallHook() {
     }
     @g_clockHook = Dev::Hook(ptr, 2, "OnUpdatePlaybackTime", Dev::PushRegisters::SSE);
     if (g_clockHook is null) { g_timeCtlLastErr = "Dev::Hook failed"; warn("slopReplay++: " + g_timeCtlLastErr); return false; }
-    trace("slopReplay++: playback clock hook installed at " + Text::FormatPointer(ptr));
+    ReplayTrace("slopReplay++: playback clock hook installed at " + Text::FormatPointer(ptr));
     return true;
 #endif
 }

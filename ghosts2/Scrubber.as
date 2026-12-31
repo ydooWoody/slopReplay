@@ -7,6 +7,18 @@ int g_scrubDragValue = -1;
 uint g_scrubLastHover = 0;          // Time::Now when the mouse was last over the strip
 vec2 g_scrubLastSize = vec2(0, 0);  // last drawn window size (hover test while the strip is hidden)
 bool g_scrubShowDetails = false;
+// Current scrubber hit area, updated during draw before the HUD.
+bool g_scrubHitValid;
+vec2 g_scrubHitMin, g_scrubHitMax;
+vec2 g_scrubCloseMin, g_scrubCloseMax;
+bool Scrubber_ConsumesMouse(vec2 mouse) {
+    if (!g_scrubHitValid) return false;
+    bool controls = mouse.x >= g_scrubHitMin.x && mouse.x <= g_scrubHitMax.x
+        && mouse.y >= g_scrubHitMin.y && mouse.y <= g_scrubHitMax.y;
+    bool close = mouse.x >= g_scrubCloseMin.x && mouse.x <= g_scrubCloseMax.x
+        && mouse.y >= g_scrubCloseMin.y && mouse.y <= g_scrubCloseMax.y;
+    return g_scrubDragging || controls || close;
+}
 string g_scrubJumpTime;
 bool g_scrubJumpInvalid;
 
@@ -81,7 +93,7 @@ void Scrubber_Open(PluginGhost@ pg) {
 
 // A loaded ghost gets the scrubber by default (Ghosts++: it shows up during the countdown and hides once you drive).
 void Scrubber_AutoOpen(PluginGhost@ pg) {
-    if (g_scrubGhost is null) Scrubber_Open(pg);
+    if (g_scrubGhost is null && !Spectate_CarryActive()) Scrubber_Open(pg);
 }
 
 bool Scrubber_InCountdown() {
@@ -117,7 +129,8 @@ bool Scrubber_PlaybackHeld() {
     return pg !is null && pg.Controlled() && (pg.paused || Math::Abs(pg.speed - 1.0f) > 0.001f);
 }
 
-void Scrubber_Close() {
+void Scrubber_Close(bool cancelWatch = true) {
+    if (cancelWatch && (g_scrubGhost is g_specQueued || Spectate_CarryActive())) Spectate_CancelQueued();
     Scrubber_EndDrag();
 #if MP4 || TURBO
     Analysis_ResetLoop();
@@ -174,7 +187,7 @@ void DrawPlaybackSpeedButton(PluginGhost@ ghost, const string &in prefix = "", f
 void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
     for (uint i = 0; i < list.Length; i++) {
         auto g = list[i];
-        if (g is null || g.instId == 0 || !Ghosts_ShowInPlayback(g)) continue;
+        if (g is null || (g.instId == 0 && !Ghosts_CanRemove(g)) || !Ghosts_ShowInPlayback(g)) continue;
         any = true;
         bool cur = g_specActive && g_specInstId == g.instId;
         bool queued = g_specQueued is g;
@@ -185,7 +198,7 @@ void DrawSpectateMenuRows(array<PluginGhost@>@ list, bool &out any) {
         label += "##spec" + g.instId;
         if (UI::MenuItem(label, "", cur || queued)) {
             if (cur) Spectate_Stop();
-            else if (queued) @g_specQueued = null;
+            else if (queued) Spectate_CancelQueued();
             else Spectate_Queue(g);
         }
         if (queued) AddSimpleTooltip("Cancel queued follow");
@@ -204,16 +217,32 @@ void DrawSpectateMenu() {
     }
 }
 
+void DrawSpectatePreparingWindow() {
+    if (!Spectate_CarryActive() || InGameMenuOpen()) return;
+    float w = Scrubber_Width();
+    UI::SetNextWindowSize(int(w), 0, UI::Cond::Always);
+    UI::SetNextWindowPos(int((ScreenWidth() / UI::GetScale()) / 2), int((ScreenHeight() / UI::GetScale()) - ScrubberBottomMargin), UI::Cond::Always, 0.5f, 1.0f);
+    int flags = UI::WindowFlags::NoTitleBar | UI::WindowFlags::NoResize | UI::WindowFlags::NoCollapse
+        | UI::WindowFlags::AlwaysAutoResize | UI::WindowFlags::NoScrollbar | UI::WindowFlags::NoDocking;
+    if (UI::Begin("slopReplay++ preparing##g2-preparing", flags)) {
+        UI::Text("Preparing: " + g_specCarryLabel + "\\$z | " + FormatTime(g_specCarryFinish));
+        UI::TextWrapped(g_specStatus.Length > 0 ? g_specStatus : "Waiting for the restarted replay.");
+        if (UI::Button("Cancel follow")) Spectate_CancelQueued();
+    }
+    UI::End();
+}
+
 void DrawScrubberWindow() {
+    g_scrubHitValid = false;
     if (!Scrubber_GhostAlive()) {
-        if (g_scrubGhost !is null) Scrubber_Close();
+        if (g_scrubGhost !is null) Scrubber_Close(false);
+        DrawSpectatePreparingWindow();
         return;
     }
     if (InGameMenuOpen()) {
         Scrubber_EndDrag();
         return;
     }
-    if (!UI::IsOverlayShown()) Scrubber_EndDrag();
     auto pg = g_scrubGhost;
     bool avail = TimeCtl_Available();
     int t = TimeCtl_GhostTime(pg);
@@ -231,15 +260,22 @@ void DrawScrubberWindow() {
     if (!UI::Begin("slopReplay++ scrubber##g2-scrubber", flags)) { UI::End(); return; }
 
     string position = t < 0 ? "Waiting for race start" : FormatTime(uint(displayTime));
-    UI::Text(pg.DisplayName() + "\\$z  |  " + position + (knownFinish ? " / " + FormatTime(pg.raceTime) : ""));
+    string title = g_specActive && g_specGhost is pg ? "Spectating: " : (g_specQueued is pg ? "Preparing: " : "");
+    #if TURBO
+    if (g_specActive && g_specGhost is pg && !g_turboCamVerified) title = "Watching replay: ";
+    #endif
+    UI::Text(title + pg.DisplayName() + "\\$z  |  " + position + (knownFinish ? " / " + FormatTime(pg.raceTime) : ""));
     UI::SameLine();
     UI::SetCursorPos(vec2(w - 44, UI::GetCursorPos().y));
+    g_scrubCloseMin = UI::GetCursorScreenPos();
+    g_scrubCloseMax = g_scrubCloseMin + vec2(34, UI::GetFrameHeightWithSpacing());
     if (UI::Button(Icons::Times + "##close", vec2(34, 0))) {
         Scrubber_Close();
         UI::End();
         return;
     }
 
+    g_scrubHitMin = vec2(UI::GetWindowPos().x, UI::GetCursorScreenPos().y);
     bool playbackReady = avail && t >= 0;
 #if TURBO
     playbackReady = playbackReady && TurboPlaybackReadyForControl();
@@ -277,7 +313,7 @@ void DrawScrubberWindow() {
         bool anySpec = g_specActive && g_specInstId != 0;
         bool isSpec = anySpec && (locked || g_specInstId == pg.instId);
         if (isSpec) {
-            if (UI::Button(Icons::EyeSlash + "##stop-following")) Spectate_Stop();
+            if (UI::Button("Stop spectating##stop-following")) Spectate_Stop();
             AddSimpleTooltip("Stop following" + ReplayHotkeyHint(S_HotkeyFollow));
             UI::SameLine();
         }
@@ -347,7 +383,11 @@ void DrawScrubberWindow() {
 #endif
 
     bool waitingForFollow = g_specQueued is pg;
-    UI::BeginDisabled(!avail || (t < 0 && !(waitingForFollow && knownFinish)));
+    // Queued follows may schedule a seek; a live Turbo clock must be ready
+    // before offering the slider, otherwise Ctl_Seek silently rejects it.
+    bool scrubReady = playbackReady || (avail && waitingForFollow && knownFinish && t < 0);
+    bool pointerReady = scrubReady; // Openplanet routes actual ImGui input; do not gate on F3 visibility.
+    UI::BeginDisabled(!pointerReady);
     UI::SetNextItemWidth(-1);
     int sliderTime = displayTime;
     if (waitingForFollow && t < 0 && g_specQueuedSeek >= 0) sliderTime = g_specQueuedSeek;
@@ -355,7 +395,7 @@ void DrawScrubberWindow() {
     string fmt = sliderTime < 0 ? "-" : sliderTime == 0 ? "0:00.000" : FormatTime(uint(sliderTime));
     float shown = float(Math::Max(0, sliderTime));
     float v = UI::SliderFloat("##g2-scrub-slider", shown, 0.0f, float(maxT), fmt, UI::SliderFlags::NoInput);
-    bool sliderActive = UI::IsOverlayShown() && UI::IsItemActive();
+    bool sliderActive = pointerReady && UI::IsItemActive() && UI::IsMouseDown(UI::MouseButton::Left);
     if (sliderActive) {
         // Hold the clock while the slider is held, otherwise the engine advances it between our seeks and the
         // ghost flips between the slider value and one tick ahead.
@@ -369,7 +409,7 @@ void DrawScrubberWindow() {
         }
     }
     // A click can change the ImGui value on the same frame that it releases the item.
-    if (UI::IsOverlayShown() && v != shown) {
+    if (pointerReady && v != shown) {
         int target = int(Math::Max(0.0f, v));
         if (target != g_scrubDragValue) {
             if (sliderActive) g_scrubDragValue = target;
@@ -380,6 +420,21 @@ void DrawScrubberWindow() {
         Scrubber_EndDrag();
     }
     UI::EndDisabled();
+    if (!scrubReady) {
+        if (!avail) UI::TextDisabled("Time control unavailable (check Scrubber settings and diagnostics).");
+        else if (t < 0) UI::TextDisabled("Waiting for the ghost playback record to start.");
+        else UI::TextDisabled("Waiting for the race clock to settle.");
+    }
+#if MP4 || TURBO
+    if ((g_specActive && g_specGhost is pg) || g_specQueued is pg) {
+        UI::TextDisabled(ReplayPad_StatusText());
+#if TURBO
+        if (g_specActive && g_specGhost is pg) UI::TextDisabled(g_turboCamStatus);
+#endif
+        if (S_ReplayPadShowDetails && replayPadInputSummary.Length > 0) UI::TextWrapped(replayPadInputSummary);
+    }
+#endif
+    if (g_specStatus.Length > 0 && (g_specQueued is pg || !g_specActive)) UI::TextWrapped(g_specStatus);
     auto clock = Clock_Find(pg.clockRec);
     if (waitingForFollow && t < 0 && g_specQueuedSeek >= 0) {
         UI::TextDisabled("Will seek to " + FormatTime(uint(g_specQueuedSeek)) + " when the ghost starts.");
@@ -441,6 +496,8 @@ void DrawScrubberWindow() {
         vec2 m = UI::GetMousePos();
         vec2 p0 = UI::GetWindowPos();
         g_scrubLastSize = UI::GetWindowSize();
+        g_scrubHitMax = p0 + g_scrubLastSize;
+        g_scrubHitValid = true;
         if (m.x >= p0.x && m.y >= p0.y && m.x <= p0.x + g_scrubLastSize.x && m.y <= p0.y + g_scrubLastSize.y) g_scrubLastHover = Time::Now;
     }
     UI::End();

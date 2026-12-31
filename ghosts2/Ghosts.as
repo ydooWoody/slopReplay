@@ -67,6 +67,7 @@ class PluginGhost {
     CGameCtnGhost@ ctn;
     uint64 ctnPtr = 0;
     string ghostLogin;
+    string nativeReplayFingerprint;
 #if TURBO
     uint nativeInputDuration;
     string nativeInputContext;
@@ -83,6 +84,8 @@ class PluginGhost {
         ghostLogin = g.GhostLogin;
         nativeInputDuration = g.EventsDuration;
         nativeInputContext = g.RecordingContext;
+        nativeReplayFingerprint = Ghosts_IdentityPart(ghostLogin) + Ghosts_IdentityPart(nickname)
+            + Ghosts_IdentityPart(nativeInputContext) + ":" + nativeInputDuration + ":" + raceTime;
     }
 #endif
 
@@ -128,6 +131,10 @@ class PluginGhost {
     // nickname with the game's $-format codes converted for Openplanet's UI (raw one kept for matching)
     string DisplayName() { return Text::OpenplanetFormatCodes(nickname); }
 }
+
+// Restart identity uses only metadata already captured by the proven native Turbo input path.
+// Other native records stay unclassified, never guessed across a missing instance.
+string Ghosts_IdentityPart(const string &in value) { return value.Length + ":" + value; }
 
 // Engine ghosts currently in CTrackManiaRace.RaceGhosts, one PluginGhost per nod (state survives rescans).
 array<PluginGhost@> g_engineGhosts;
@@ -218,16 +225,20 @@ array<uint>@ Ghosts_AdoptRaceInstances(CTrackManiaRaceRules@ rules) {
 }
 
 bool Ghosts_ReadRaceEntries(CTrackManiaRace@ race, uint16 listOff, uint16 countOff, array<uint>@ ids, bool adopt) {
-    uint64 entries = Dev::GetOffsetUint64(race, listOff);
-    uint nEntries = uint(Dev::GetOffsetUint64(race, countOff) & 0xffffffff);
-    if (nEntries > MaxGhostRecords) return false;
-    if (entries == 0 || nEntries == 0) return true;
+    // Turbo stores a 32-bit pointer immediately followed by a count. Do not
+    // accidentally make the count the upper half of a 64-bit address.
+    uint64 entries;
+    uint nEntries;
+    try { entries = RaceField(race, listOff); nEntries = RaceCount(race, countOff); }
+    catch { return false; }
+    if (nEntries > MaxGhostRecords || (entries == 0 && nEntries != 0)) return false;
+    if (nEntries == 0) return true;
+    uint found = 0;
     for (uint i = 0; i < nEntries; i++) {
         uint64 e = entries + AddEntryStride * i;
-        uint64 v;
-        try { v = SafeU64(e + O_Entry_OffsetMs); } catch { return false; }
-        uint instId = uint(v >> 32);
+        uint instId = SafeU32(e + O_Entry_InstId);
         if (instId == 0) continue;
+        found++;
         if (ids.Find(instId) < 0) ids.InsertLast(instId);
         if (!adopt || Ghosts_WasRemoved(instId) || g_ignoredInstIds.Find(instId) >= 0) continue;
         auto tracked = Ghosts_FindByInstId(instId);
@@ -248,12 +259,12 @@ bool Ghosts_ReadRaceEntries(CTrackManiaRace@ race, uint16 listOff, uint16 countO
         // sentinel word) and +0 on ManiaPlanet. Reading it at a fixed +0 as a full 64 bits gave every Turbo
         // entry a pointer that resolved to nothing, so every ghost the mode added - the medal ghosts included -
         // was dropped as "no finished time and no script handle" and never appeared in the list.
-        uint64 ghostPtr, flags;
-        try { ghostPtr = SafePtr(e + O_Entry_Ghost); flags = SafeU64(e + 8); } catch { return false; }
+        uint64 ghostPtr = SafePtr(e + O_Entry_Ghost);
+        uint flags = SafeU32(e + 8);
         auto ctn = cast<CGameCtnGhost>(NodFromPointer(ghostPtr));
         auto pg = PluginGhost(ctn, instId, "race");
-        pg.offsetMs = uint(v & 0xffffffff);
-        pg.displayAsPlayerBest = (flags & 0xffffffff) != 0;
+        pg.offsetMs = SafeU32(e + O_Entry_OffsetMs);
+        pg.displayAsPlayerBest = flags != 0;
         // The title owns these ghosts. Track live instances for playback without
         // retaining their script handles or resurrecting them when the title drops them.
         if (pg.raceTime == 0 || pg.raceTime >= 0x7fffffff) {
@@ -261,15 +272,15 @@ bool Ghosts_ReadRaceEntries(CTrackManiaRace@ race, uint16 listOff, uint16 countO
             // whole run, and adoption revisits it every time.
             if (g_ignoredInstIds.Find(instId) < 0) {
                 g_ignoredInstIds.InsertLast(instId);
-                trace("slopReplay++: ignoring unfinished race ghost " + Text::Format("0x%08x", instId));
+                ReplayTrace("slopReplay++: ignoring unfinished race ghost " + Text::Format("0x%08x", instId));
             }
             continue;
         }
         g_ghosts.InsertLast(pg);
         if (Ghosts_ShowInPlayback(pg)) Scrubber_AutoOpen(pg);
-        trace("slopReplay++: tracking title ghost " + pg.DisplayName() + " (" + FormatTime(pg.raceTime) + ")");
+        ReplayTrace("slopReplay++: tracking title ghost " + pg.DisplayName() + " (" + FormatTime(pg.raceTime) + ")");
     }
-    return true;
+    return found > 0; // nonempty list of unreadable/zero entries is not proof of absence
 }
 
 PluginGhost@ Ghosts_FindEngineByCtn(CGameCtnGhost@ g) {
@@ -295,6 +306,8 @@ bool Ghosts_SameReplay(PluginGhost@ a, PluginGhost@ b) {
     if (a.offsetMs != b.offsetMs || a.raceTime != b.raceTime || a.raceTime == 0 || a.raceTime >= 0x7fffffff) return false;
     if (a.ghost !is null && a.ghost is b.ghost) return true;
     if (a.ctnPtr != 0 && a.ctnPtr == b.ctnPtr) return true;
+    if (a.nativeReplayFingerprint.Length > 0 && b.nativeReplayFingerprint.Length > 0
+        && a.nativeReplayFingerprint != b.nativeReplayFingerprint) return false;
     if (LooksLikeGhostFile(a.source) && LooksLikeGhostFile(b.source) && a.source.ToLower() != b.source.ToLower()) return false;
     string aLogin = a.recordedLeaderboardLogin, bLogin = b.recordedLeaderboardLogin;
     if (aLogin.Length == 0) aLogin = a.ghostLogin;
@@ -402,7 +415,12 @@ bool Ghosts_RestartForAdds() {
     g_spawnForAddAt = 0;
     g_restartOffered = false;
     g_restartHeld = false;
+    // If an already requested Watch is waiting when the add policy respawns,
+    // preserve its explicit intent across the native instance rebuild too.
+    bool carryWatch = g_specQueued !is null && !Spectate_CarryActive() && Race_RunStarted() && !InGameMenuOpen();
+    if (carryWatch) Spectate_CarryBegin(g_specQueued);
     if (Race_SpawnLocal(S_RespawnOnAddDelayMs)) { SetStatus("Restarting the run so the new ghost(s) start."); return true; }
+    if (carryWatch) Spectate_CarryClear();
     if (!Race_RunStarted()) {
         // Nothing to restart yet, and asking anyway costs the player the screen they are on (see
         // Race_RunStarted), so hold it instead of spending their state on a spawn the mode will discard.
@@ -469,8 +487,10 @@ bool Ghosts_PushToRace(PluginGhost@ pg) {
 #if TURBO
     TurboWatchLog_Step("RaceGhost_Add returned | instance: " + pg.instId);
 #endif
+    pg.resolveFrame = 0; // instance ID changed; invalidate the per-frame record cache
     if (pg.instId != 0) {
         pg.everStarted = false;  // fresh instance: not started until the player (re)spawns
+        pg.inRace = true;
         return true;
     }
     return false;
@@ -502,11 +522,11 @@ bool Ghosts_HasRemovable() {
 bool Ghosts_HasPendingInstance(CTrackManiaRace@ race, uint instId) {
     if (race is null || instId == 0) return false;
     try {
-        uint count = uint(Dev::GetOffsetUint64(race, O_Race_ScriptAddEntryCount) & 0xffffffff);
-        uint64 entries = Dev::GetOffsetUint64(race, O_Race_ScriptAddEntries);
+        uint count = RaceCount(race, O_Race_ScriptAddEntryCount);
+        uint64 entries = RaceField(race, O_Race_ScriptAddEntries);
         if (entries == 0 || count > MaxGhostRecords) return false;
         for (uint i = 0; i < count; i++) {
-            if (uint(SafeU64(entries + AddEntryStride * i + O_Entry_OffsetMs) >> 32) == instId) return true;
+            if (SafeU32(entries + AddEntryStride * i + O_Entry_InstId) == instId) return true;
         }
     } catch {}
     return false;
@@ -543,13 +563,13 @@ void Ghosts_RemoveAll() {
 }
 
 // Drop our bookkeeping without touching the race (used on map change).
-void Ghosts_ForgetAll() {
+void Ghosts_ForgetAll(bool preserveCarry = false) {
 #if MP4 || TURBO
     DrivingInputs_ClearKeys();
 #endif
     g_removedInstIds.RemoveRange(0, g_removedInstIds.Length);
     g_ignoredInstIds.RemoveRange(0, g_ignoredInstIds.Length);
-    Spectate_Reset();
+    Spectate_Reset(preserveCarry);
     TimeCtl_ReleaseAll();
 #if MP4 || TURBO
     RecordedInputs_ResetMap("");
@@ -573,7 +593,7 @@ void Ghosts_PruneTitlePersonalGhosts(const array<uint>@ ids) {
     for (int i = int(g_ghosts.Length) - 1; i >= 0; i--) {
         auto pg = g_ghosts[uint(i)];
         if (pg is best || !pg.adopted || pg.ghostLogin != login) continue;
-        if (pg is g_specQueued || (g_specActive && pg.instId == g_specInstId) || pg.Controlled()) continue;
+        if (pg is g_specQueued || (g_specActive && pg.instId == g_specInstId) || pg.Controlled() || Spectate_CarryMatches(pg)) continue;
         if (g_scrubGhost is pg) Scrubber_Open(best);
         if (ids.Find(pg.instId) >= 0) g_ignoredInstIds.InsertLast(pg.instId);
         g_ghosts.RemoveAt(uint(i));
@@ -584,8 +604,19 @@ void Ghosts_PruneTitlePersonalGhosts(const array<uint>@ ids) {
 
 void Ghosts_Update() {
     string uid = CurrentMapUid();
+    if (uid.Length == 0 && Spectate_CarryActive()) {
+        // A native restart may briefly have no map. Release live handles but
+        // preserve the short-lived value-only explicit Watch identity.
+        if (g_ghosts.Length > 0 || g_engineGhosts.Length > 0) {
+            Spectate_DetachQueuedForRestart();
+            Scrubber_Close(false);
+            Ghosts_ForgetAll(true);
+            Ghosts_CancelSpawnForAdd();
+        }
+        return;
+    }
     if (uid != g_trackedMapUid) {
-        if (g_ghosts.Length > 0) trace("map changed (" + g_trackedMapUid + " -> " + uid + "); dropping " + g_ghosts.Length + " retained ghost(s)");
+        if (g_ghosts.Length > 0) ReplayTrace("map changed (" + g_trackedMapUid + " -> " + uid + "); dropping " + g_ghosts.Length + " retained ghost(s)");
         g_trackedMapUid = uid;
         Spectate_Reset();
         Ghosts_ForgetAll();
@@ -620,20 +651,27 @@ void Ghosts_Update() {
         bool visible = RaceGhostVisible(rules, pg.InstMwId());
         uint startTime = rules.RaceGhost_GetStartTime(pg.InstMwId());
         if (visible || startTime > 0) {
-            if (startTime > 0) pg.everStarted = true;
+            if (startTime > 0) {
+                pg.everStarted = true;
+                pg.failedReAdds = 0;
+                pg.gaveUp = false;
+            }
             pg.inRace = true;
         } else if (raceInstIds !is null && raceInstIds.Find(pg.instId) < 0) {
             // Neither add list holds this instance any more, so it is gone whether or not it ever started.
             // Without this a ghost that never started (added mid-run, then dropped by a rebuild) stayed
             // inRace forever: invisible, no playback record, and never re-added.
             pg.inRace = false;
-        } else {
-            pg.inRace = !pg.everStarted;
+        } else if (raceInstIds !is null) {
+            // Presence in either native list means it is still queued, even
+            // across a restart. Never manufacture a duplicate instance.
+            pg.inRace = true;
         }
     }
 
     if (raceInstIds !is null) Ghosts_DropVanishedAdopted(raceInstIds);
-    if (!S_AutoReAdd) return;
+    // A failed/uncertain scan isn't evidence that the race removed a ghost.
+    if (!S_AutoReAdd || raceInstIds is null) return;
     for (uint i = 0; i < g_ghosts.Length; i++) {
         auto pg = g_ghosts[i];
         if (pg.adopted || pg.inRace || pg.gaveUp) continue;
@@ -641,7 +679,7 @@ void Ghosts_Update() {
             // Ghosts_PushToRace needs a CGameGhostScript; without one every attempt fails identically,
             // so stop at the first instead of counting to S_MaxReAddAttempts and warning each time.
             pg.gaveUp = true;
-            trace("cannot re-add ghost '" + pg.nickname + "': no script handle");
+            ReplayTrace("cannot re-add ghost '" + pg.nickname + "': no script handle");
             continue;
         }
         pg.failedReAdds++;
@@ -652,7 +690,9 @@ void Ghosts_Update() {
         }
         // no Ghosts_RequestSpawnForAdd() here: this fires when the mode wiped our ghosts, and its own
         // phase change respawns the player anyway - restarting from here would fight the mode script.
-        if (Ghosts_PushToRace(pg)) trace("re-added ghost '" + pg.nickname + "' (inst " + pg.instId + ")");
+        pg.resolveFrame = 0;
+        TimeCtl_Release(pg);
+        if (Ghosts_PushToRace(pg)) ReplayTrace("re-added ghost '" + pg.nickname + "' (inst " + pg.instId + ")");
     }
 }
 
@@ -660,7 +700,8 @@ void Ghosts_DropVanishedAdopted(const array<uint>@ raceInstIds) {
     for (int i = int(g_ghosts.Length) - 1; i >= 0; i--) {
         auto old = g_ghosts[uint(i)];
         if (!old.adopted || raceInstIds.Find(old.instId) >= 0) continue;
-        if (g_scrubGhost is old) Scrubber_Close();
+        if (old is g_specQueued && Spectate_CarryActive()) Spectate_DetachQueuedForRestart();
+        if (g_scrubGhost is old) Scrubber_Close(false);
         Spectate_ForgetGhost(old.instId);
         TimeCtl_Release(old);
         g_ghosts.RemoveAt(uint(i));

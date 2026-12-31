@@ -4,7 +4,7 @@ enum ReplayHotkey {
     F7 = 118, F8 = 119, F9 = 120, F10 = 121, F11 = 122, F12 = 123
 }
 
-[Setting category="Hotkeys" name="Play or pause" description="Replay hotkeys work while the Openplanet overlay is closed."]
+[Setting category="Hotkeys" name="Play or pause" description="Replay hotkeys work with F3 open or closed except during native menus, chat or captured keyboard input."]
 ReplayHotkey S_HotkeyPlayback = ReplayHotkey::Unbound;
 
 [Setting category="Hotkeys" name="Step backward"]
@@ -37,8 +37,15 @@ UI::InputBlocking OnKeyPress(bool down, VirtualKey key) {
     if (index < 0 || index >= int(replayHotkeyDown.Length)) return UI::InputBlocking::DoNothing;
     bool repeated = replayHotkeyDown[index];
     replayHotkeyDown[index] = down;
-    if (!down || repeated || InGameMenuOpen() || UI::IsOverlayShown() || !Scrubber_GhostAlive())
+    if (!down || repeated || InGameMenuOpen() || !UI::IsGameUIVisible() || UI::WantCaptureKeyboard() || !Scrubber_GhostAlive())
         return UI::InputBlocking::DoNothing;
+    auto app = GetApp();
+    auto port = app is null ? null : app.InputPort;
+    if (port is null || port.IsDoingIME || port.CurrentActionMap.ToLower().Contains("menu"))
+        return UI::InputBlocking::DoNothing;
+#if MP4
+    if (!port.IsFocused) return UI::InputBlocking::DoNothing;
+#endif
     auto race = CurrentRace();
     if (race !is null && race.Interface !is null && string(race.Interface.ChatEntry).Length > 0)
         return UI::InputBlocking::DoNothing;
@@ -51,7 +58,7 @@ UI::InputBlocking OnKeyPress(bool down, VirtualKey key) {
     auto ghost = g_scrubGhost;
     if (binding == S_HotkeyFollow) {
         if (g_specActive) Spectate_Stop();
-        else if (g_specQueued is ghost) @g_specQueued = null;
+        else if (g_specQueued is ghost) Spectate_CancelQueued();
         else if (ghost.instId != 0 && S_CameraHook) Spectate_Queue(ghost);
         else return UI::InputBlocking::DoNothing;
     } else if (binding == S_HotkeyCamera) {

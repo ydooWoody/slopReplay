@@ -1,17 +1,9 @@
 int ScreenWidth() {
-#if TURBO
-    return Draw::GetWidth();
-#else
     return Display::GetWidth();
-#endif
 }
 
 int ScreenHeight() {
-#if TURBO
-    return Draw::GetHeight();
-#else
     return Display::GetHeight();
-#endif
 }
 
 // Tooltip helper (pattern from E++ / Dips++): wrapped text in a tooltip window with an explicit width, so a long

@@ -248,6 +248,6 @@ void ReplayVehicle_Add(ReplayGbxBody@ body, ReplayGbxGhostSpan@ span, Json::Valu
     }
     run["vehicle"] = vehicle;
     if (stride > 1) run["vehicleMaxAge"] = Math::Min(1000, rows[rows.Length - 1].time * int(stride) / int(rows.Length) + 150);
-    trace("Decoded replay vehicle telemetry | finish ms " + finish + " | samples " + vehicle.Length);
+    ReplayTrace("Decoded replay vehicle telemetry | finish ms " + finish + " | samples " + vehicle.Length);
 }
 #endif

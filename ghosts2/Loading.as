@@ -23,7 +23,7 @@ void SetStatus(const string &in msg, bool notify = false, bool isError = false) 
     // warning about it on every map entry is exactly the kind of log noise the plugin should not add.
     if (g_quietLoad) { notify = false; isError = false; }
     g_status = msg;
-    if (isError) warn(msg); else trace(msg);
+    if (isError) warn(msg); else ReplayTrace(msg);
     if (notify) UI::ShowNotification("slopReplay++", msg, isError ? 6000 : 3000);
 }
 
@@ -249,7 +249,7 @@ void LoadReplayInner(const string &in path, bool reviewSaved, uint expectedTime 
         if (span !is null && span.timeMs == 0) capturedDuration = span.eventsMs;
         if (!LoadStillWanted()) return;
         target = TurboReplayTransport_Serve(payload);
-        trace("Saved ghost bytes " + (payload is null ? uint(0) : payload.GetSize())
+        ReplayTrace("Saved ghost bytes " + (payload is null ? uint(0) : payload.GetSize())
             + " | recorded inputs " + (standaloneRun !is null && standaloneRun["inputs"].Length > 0)
             + " | local transport " + (target.Length > 0));
         if (target.Length == 0) {
@@ -811,7 +811,7 @@ void AutoLoad_Update() {
     g_autoLoadedFor = uid;
     g_autoLoadAt = 0;
     if (OwnGhostAlreadyPresent()) {
-        trace("slopReplay++: auto-load skipped, your own ghost is already in the race");
+        ReplayTrace("slopReplay++: auto-load skipped, your own ghost is already in the race");
         return;
     }
     startnew(CoroutineFunc(AutoLoadPbCoro));

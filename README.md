@@ -1,4 +1,4 @@
-# slopReplay++ 1.8.0
+# slopReplay++ 1.9.0
 
 Follow, pause, and scrub ghosts on live solo maps in TrackMania² (Maniaplanet 4) and Trackmania Turbo.
 
@@ -37,6 +37,26 @@ The release `.op` reads recorded inputs and vehicle samples directly from suppor
 - **Details** has the input trace, **Compare splits**, and **Loop section**. To repeat a corner, mark it with **Set start here** and **Set end here**, then select **Play loop**.
 - In **Details → Bookmarks**, give a replay position an optional label and add it. Select its timestamp to pause and jump back. Bookmarks are stored locally for the current replay.
 - **Linked** applies pause, seeking, and playback speed to every started ghost. **Solo** controls just the selected ghost. **Sync** returns playback to the game clock.
+
+## Spectate controller
+
+While actively following a ghost, use these defaults:
+
+| Control | Action |
+| --- | --- |
+| X / Square | Play or pause the ghost |
+| D-pad left/right | Seek -/+1 second (hold to repeat) |
+| D-pad down/up | Previous/next checkpoint, or -/+5 seconds without checkpoint data |
+| LB/RB | Slower/faster playback |
+| LT/RT | Seek -/+5 seconds (hold to repeat) |
+| Left stick horizontal/vertical | Coarse/fine proportional seek |
+| Right stick horizontal | Previous/next camera |
+| L3 | Show/hide Details |
+| R3 | Cycle numbered follow cameras; leave Free camera |
+
+The right vertical axis and rewind action are unbound by default; both are configurable. Settings > slopReplay++ > Spectate controller lets you disable the controls, change bindings, deadzones and axis inversion. In Free camera, the game retains native stick axes. In Turbo the pad cycles numbered follow cameras only, so the right stick cannot accidentally enter Free or experimental chase. The controller status is shown while following a ghost.
+
+Replay controls no longer check F3 visibility; mouse widgets depend on actual Openplanet input routing. During paused review on a numbered follow camera, Recover hidden pointer during replay temporarily keeps the native pointer visible for controller-to-mouse handoff. It restores the previous mode as soon as you resume or leave the follow camera; Free camera and normal driving are unaffected. This option can be disabled in Spectate settings. Native game menus and chat suspend replay actions. **Pause and Give Up remain native.** The game may still receive its own pad bindings; replay camera-follow does not exclusively own the controller. Turbo reserves its native Y/B reset actions by default. The follow-camera status reports whether the native target is bound, waiting or being temporarily overridden by a track camera. Assign conflicting bindings only if you intentionally accept both actions.
 
 ## Driving HUD
 

@@ -156,8 +156,8 @@ namespace SlopReplay {
         for (uint li = 0; li < listOffs.Length; li++) {
             auto lo = Json::Object();
             lo["name"] = listNames[li];
-            uint64 entries = Dev::GetOffsetUint64(race, listOffs[li]);
-            uint n = uint(Dev::GetOffsetUint64(race, countOffs[li]) & 0xffffffff);
+            uint64 entries = RaceField(race, listOffs[li]);
+            uint n = RaceCount(race, countOffs[li]);
             lo["ptr"] = Text::Format("%llx", entries);
             lo["count"] = n;
             auto arr = Json::Array();
@@ -253,8 +253,8 @@ namespace SlopReplay {
         // LooksLikeNod has to judge.
         auto raw = Json::Array();
         if (race !is null) {
-            uint64 entries = Dev::GetOffsetUint64(race, O_Race_ScriptAddEntries);
-            uint n = uint(Dev::GetOffsetUint64(race, O_Race_ScriptAddEntryCount) & 0xffffffff);
+            uint64 entries = RaceField(race, O_Race_ScriptAddEntries);
+            uint n = RaceCount(race, O_Race_ScriptAddEntryCount);
             if (entries != 0 && n <= MaxGhostRecords) {
                 for (uint i = 0; i < n; i++) {
                     uint64 ptr = SafePtr(entries + AddEntryStride * i + O_Entry_Ghost);

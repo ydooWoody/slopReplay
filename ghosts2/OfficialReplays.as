@@ -113,12 +113,12 @@ bool OfficialBoard_FetchInner(const string &in uid) {
     if (!request.Finished()) request.Cancel();
     if (!OfficialBoard_OnMap(uid)) return true;
     if (request.ResponseCode() != 200 || !ReplayDownloadWithinLimit(request, OfficialBoardMaxBytes)) {
-        trace("slopReplay++: official board response status " + request.ResponseCode());
+        ReplayTrace("slopReplay++: official board response status " + request.ResponseCode());
         return false;
     }
     string xml = request.String();
     if (!OfficialBoard_Parse(xml)) {
-        trace("slopReplay++: official board returned an unrecognized response");
+        ReplayTrace("slopReplay++: official board returned an unrecognized response");
         return false;
     }
     officialFetchedAt = Time::Stamp;

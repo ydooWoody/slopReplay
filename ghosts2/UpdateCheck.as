@@ -125,7 +125,7 @@ void UpdateCheckInner() {
     if (!req.Finished()) {
         ReplayCancelDownload(req);
         g_updLastError = "timed out";
-        trace("slopReplay++: update check timed out");
+        ReplayTrace("slopReplay++: update check timed out");
         return;
     }
     int code = req.ResponseCode();
@@ -133,13 +133,13 @@ void UpdateCheckInner() {
         // 403 here is almost always the shared unauthenticated rate limit, which is exactly what the daily
         // gate exists to stay clear of - so say which it is rather than just "failed".
         g_updLastError = "HTTP " + code + (code == 403 ? " (GitHub rate limit)" : "") + " " + req.Error();
-        trace("slopReplay++: update check failed: " + g_updLastError);
+        ReplayTrace("slopReplay++: update check failed: " + g_updLastError);
         return;
     }
     auto js = req.Json();
     if (js is null || js.GetType() != Json::Type::Array) {
         g_updLastError = "unexpected response";
-        trace("slopReplay++: update check got an unexpected response");
+        ReplayTrace("slopReplay++: update check got an unexpected response");
         return;
     }
     string tag, page, download;
@@ -176,10 +176,10 @@ void UpdateCheckInner() {
     }
     string mine = PluginVersion;
     if (!UpdateAvailable()) {
-        trace("slopReplay++: up to date (running " + mine + ", latest " + tag + ")");
+        ReplayTrace("slopReplay++: up to date (running " + mine + ", latest " + tag + ")");
         return;
     }
-    trace("slopReplay++: update available: " + tag + " (running " + mine + ")");
+    ReplayTrace("slopReplay++: update available: " + tag + " (running " + mine + ")");
     // One toast per version discovered, not one per check: an update the user has already been told about
     // and chosen not to install must not nag them again tomorrow. The window line below stays either way.
     if (S_UpdateNotifiedVersion != tag) {

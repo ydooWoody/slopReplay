@@ -133,10 +133,10 @@ void DrawPluginGhostsTable(CTrackManiaRaceRules@ rules) {
         bool queued = g_specQueued is pg;
         bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
-        UI::BeginDisabled(!queued && !canQueue && specWhy.Length > 0);
+        UI::BeginDisabled(!queued && !canQueue && !S_CameraHook);
         if (UI::Button((isSpec ? "Stop" : queued ? "Cancel" : "Watch") + "##spec")) {
             if (isSpec) Spectate_Stop();
-            else if (queued) @g_specQueued = null;
+            else if (queued) Spectate_CancelQueued();
             else Spectate_Queue(pg);
         }
         UI::EndDisabled();
@@ -254,7 +254,7 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
     bool locked = Lock_Enabled();
     for (uint i = 0; i < list.Length; i++) {
         auto pg = list[i];
-        if (!pg.engine && pg.instId == 0) continue;
+        if (!pg.engine && pg.instId == 0 && !Ghosts_CanRemove(pg)) continue;
         UI::PushID(idPrefix + i);
         int t = TimeCtl_GhostTime(pg);
         UI::TableNextRow();
@@ -264,10 +264,10 @@ void DrawPlaybackRows(array<PluginGhost@>@ list, const string &in idPrefix) {
         bool queued = g_specQueued is pg;
         bool canQueue = pg.inRace && !Race_RunStarted() && S_CameraHook;
         string specWhy = CamTarget_WhyNotReady();
-        UI::BeginDisabled(pg.instId == 0 || (!isSpec && !queued && !canQueue && specWhy.Length > 0));
+        UI::BeginDisabled((pg.instId == 0 && !Ghosts_CanRemove(pg)) || (!isSpec && !queued && !canQueue && !S_CameraHook));
         if (UI::Button((isSpec ? "Stop" : queued ? "Cancel" : "Watch") + "##spec")) {
             if (isSpec) Spectate_Stop();
-            else if (queued) @g_specQueued = null;
+            else if (queued) Spectate_CancelQueued();
             else Spectate_Queue(pg);
         }
         UI::EndDisabled();

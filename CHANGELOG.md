@@ -2,6 +2,15 @@
 
 The early build numbers are listed in development order. The 1.12 builds preceded 1.2.0.
 
+## 1.9.0
+
+- Watch a ghost with a controller: configurable D-pad, bumpers, face buttons and stick actions; no need to close F3.
+- Show or hide replay Details with L3, switch numbered follow cameras with R3 or the right stick, use the left stick for fine or coarse timeline scrubbing and hold LT/RT for larger seeks.
+- Improve Turbo ghost tracking and Watch recovery, including retrying an ended ghost with a new attempt rather than silently losing the selection. Verify the selected native camera target after switching views and show its status.
+- Prevent the paused replay pointer from disappearing on controller-to-mouse handoff regardless of F3. Restore the previous native mouse mode on exit.
+- Keep the mouse timeline accessible when the input HUD overlaps it. Remove visibility-only input gates; mouse controls use actual Openplanet input routing.
+- Show why a followed ghost is waiting for controller input, with optional local pad diagnostics. Routine replay console logs are quiet by default.
+
 ## 1.8.0
 
 - Rank up to three PB losses in Compare splits with lap labels and separate sector and cumulative gaps.

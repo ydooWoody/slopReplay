@@ -446,11 +446,7 @@ void DrivingHud_Draw(DrivingHudSample@ hud, float scale, const string &in source
     if (showSpikes && prefix.Length > 0) prefix += "  /  ";
     if (prefix.Length > 0) draw.AddText(sourcePos, HudMuted, prefix, null, sourceFontSize);
     if (showSpikes) {
-#if TURBO
-        if (prefix.Length > 0) sourcePos.x += Draw::MeasureString(prefix, null, sourceFontSize).x;
-#else
         if (prefix.Length > 0) sourcePos.x += UI::MeasureString(prefix, null, sourceFontSize).x;
-#endif
         vec4 color = HudMuted;
         if (S_DrivingHudSpikeColors) {
             float level = Math::Clamp(float(hud.spikes) / 12.0f, 0.0f, 1.0f);
@@ -602,14 +598,18 @@ void DrawDrivingHud() {
     UI::SetNextWindowPos(x, y, UI::Cond::Always);
     int flags = UI::WindowFlags::AlwaysAutoResize | UI::WindowFlags::NoTitleBar | UI::WindowFlags::NoResize
         | UI::WindowFlags::NoMove | UI::WindowFlags::NoDocking;
-    if (!canDrag) flags |= UI::WindowFlags::NoInputs;
+    // With overlap enabled, give playback controls and slider precedence; the
+    // passive title row and space outside the strip remain HUD drag targets.
+    bool timelineOwnsMouse = !drivingHudDragging && Scrubber_ConsumesMouse(mouse);
+    bool acceptHudMouse = canDrag && !timelineOwnsMouse;
+    if (!acceptHudMouse) flags |= UI::WindowFlags::NoInputs;
     UI::PushStyleColor(UI::Col::WindowBg, vec4(0, 0, 0, 0));
     UI::PushStyleColor(UI::Col::Border, vec4(0, 0, 0, 0));
     if (UI::Begin("Driving HUD##slopReplay-hud", flags)) {
         if (effectHeight > 0.0f)
             DrivingEffects_DrawBesideHud(UI::GetCursorScreenPos(), HudWidth * scale, hudHeight, bottomEdge, effectHeight, scale);
-        DrivingHud_Draw(hud, scale, source, sourceRow, headerHeight, fullHeight, canDrag);
-        if (canDrag && fullHeight > 0.0f) {
+        DrivingHud_Draw(hud, scale, source, sourceRow, headerHeight, fullHeight, acceptHudMouse);
+        if (acceptHudMouse && fullHeight > 0.0f) {
             if (UI::IsItemActive() && UI::IsMouseClicked(UI::MouseButton::Left)) {
                 drivingHudGrabOffset = mouse - UI::GetWindowPos();
                 drivingHudDragging = true;

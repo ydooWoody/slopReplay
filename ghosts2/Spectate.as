@@ -3,6 +3,14 @@
 
 bool g_specActive = false;
 uint g_specInstId = 0;
+PluginGhost@ g_specGhost;
+string g_specStatus;
+uint64 g_specLostAt;
+// Explicit restart intent has stable value fields only, never a retained CtnGhost/record address.
+string g_specCarryMap, g_specCarryFingerprint, g_specCarrySource, g_specCarryLabel;
+uint g_specCarryFinish, g_specCarryOffset;
+int g_specCarrySeek = -1;
+uint64 g_specCarryUntil, g_specCarryHardUntil;
 PluginGhost@ g_specQueued;
 string g_specQueuedMap;
 uint g_specRewindAt;
@@ -17,6 +25,8 @@ uint64 g_specQueueRecord;
 uint64 g_specQueueGhostNod;
 uint64 g_specQueueMobilReadyAt;
 uint64 g_specAttachedAt;
+uint64 g_specPadCameraRecoverUntil;
+bool g_specPadCameraSelected;
 const uint TurboWatchVehicleSettleMs = 250;
 #endif
 uint g_spectateCameraType = 0;
@@ -89,14 +99,177 @@ uint g_specPrevTurboCam = 0;
 #endif
 
 
-void Spectate_Queue(PluginGhost@ ghost) {
+void Spectate_Notice(const string &in message) {
+    if (g_specStatus == message) return;
+    g_specStatus = message;
+    SetStatus(message, true);
+}
+
+bool Spectate_Tracked(PluginGhost@ ghost) {
+    return ghost !is null && (g_ghosts.FindByRef(ghost) >= 0 || g_engineGhosts.FindByRef(ghost) >= 0);
+}
+
+bool Spectate_CarryActive() { return g_specCarryHardUntil != 0; }
+void Spectate_CarryClear() {
+    g_specCarryMap = ""; g_specCarryFingerprint = ""; g_specCarrySource = ""; g_specCarryLabel = "";
+    g_specCarryFinish = g_specCarryOffset = 0;
+    g_specCarrySeek = -1;
+    g_specCarryUntil = g_specCarryHardUntil = 0;
+}
+void Spectate_CancelQueued() {
+    @g_specQueued = null;
+    g_specQueuedSeek = -1;
+    Spectate_CarryClear();
+    g_specStatus = "";
+}
+void Spectate_CarryBegin(PluginGhost@ ghost) {
+    Spectate_CarryClear();
+    if (ghost is null) return;
+    g_specCarryMap = CurrentMapUid();
+    g_specCarryFingerprint = ghost.nativeReplayFingerprint;
+    g_specCarrySource = ghost.source;
+    g_specCarryLabel = ghost.DisplayName();
+    g_specCarryFinish = ghost.raceTime;
+    g_specCarryOffset = ghost.offsetMs;
+    g_specCarrySeek = g_specQueuedSeek;
+    g_specCarryUntil = Time::Now + 15000;
+    // A held native countdown can last two minutes. Bound the whole intent
+    // and the active-race wait separately; never turn this into a recurring retry.
+    g_specCarryHardUntil = Time::Now + 135000;
+}
+bool Spectate_CarryMatches(PluginGhost@ ghost) {
+    return Spectate_CarryActive() && CurrentMapUid() == g_specCarryMap && ghost !is null
+        && g_specCarryFingerprint.Length > 0 && ghost.nativeReplayFingerprint == g_specCarryFingerprint
+        && ghost.source == g_specCarrySource && ghost.raceTime == g_specCarryFinish && ghost.offsetMs == g_specCarryOffset;
+}
+void Spectate_DetachQueuedForRestart() {
+    if (!Spectate_CarryActive()) return;
+    if (g_specQueuedSeek >= 0) g_specCarrySeek = g_specQueuedSeek;
+    @g_specQueued = null;
+    g_specQueuedSeek = -1;
+    g_specStatus = "Preparing: waiting for the same replay after restart.";
+}
+class SpectateCarrySelection {
+    PluginGhost@ match;
+    bool ambiguous;
+    void Consider(PluginGhost@ candidate) {
+        if (!Spectate_CarryMatches(candidate) || candidate.instId == 0 || candidate.gaveUp || !candidate.inRace) return;
+        if (match is null) @match = candidate;
+        else if (candidate.ctnPtr == 0 || match.ctnPtr == 0 || candidate.ctnPtr != match.ctnPtr) ambiguous = true;
+        else if (TimeCtl_GhostTime(candidate) >= 0 && TimeCtl_GhostTime(match) < 0) @match = candidate;
+    }
+}
+bool Spectate_CarryTick() {
+    if (!Spectate_CarryActive()) return false;
+    string uid = CurrentMapUid();
+    if (uid.Length > 0 && uid != g_specCarryMap) { Spectate_CancelQueued(); return false; }
+    uint64 now = Time::Now;
+    if (now >= g_specCarryHardUntil || now >= g_specCarryUntil) {
+        Spectate_CancelQueued();
+        Spectate_Notice("Watch restart timed out. Select Watch again or reload the replay.");
+        return false;
+    }
+    if (uid.Length == 0) { g_specStatus = "Preparing: waiting for the map to reload."; return false; }
+    // Do not rebind or start anything while native menus are open. A countdown
+    // is still the user's explicit restart; let it finish, bounded by hard limit.
+    if (InGameMenuOpen()) { g_specStatus = "Preparing: resume the race to continue."; return false; }
+    if (!Race_RunStarted() || Spectate_CountdownActive()) {
+        if (Spectate_CountdownActive()) {
+            g_specCarryUntil = now + 10000 < g_specCarryHardUntil ? now + 10000 : g_specCarryHardUntil;
+            g_specStatus = "Preparing: waiting for countdown.";
+        } else g_specStatus = "Preparing: waiting for the restarted run.";
+        return false;
+    }
+    if (g_specQueued !is null && Spectate_Tracked(g_specQueued) && !g_specQueued.gaveUp) {
+        if (g_scrubGhost !is g_specQueued) Scrubber_Open(g_specQueued);
+        return false;
+    }
+    Spectate_DetachQueuedForRestart();
+    if (g_specCarryFingerprint.Length == 0) {
+        g_specStatus = "Preparing: cannot identify the replacement exactly. Select Watch again if needed.";
+        return false;
+    }
+    auto selection = SpectateCarrySelection();
+    // Compare raw tracked rows, not the menu's deduplicated display rows.
+    // Multiple entries referring to the identical *current* native object are
+    // the same recording; distinct objects with identical metadata are not
+    // safe to guess between.
+    for (uint i = 0; i < g_ghosts.Length; i++) {
+        selection.Consider(g_ghosts[i]);
+    }
+    for (uint i = 0; i < g_engineGhosts.Length; i++) {
+        selection.Consider(g_engineGhosts[i]);
+    }
+    if (selection.ambiguous) {
+        g_specStatus = "Preparing: multiple identical replay records. Select Watch again if necessary.";
+        return false;
+    }
+    auto match = selection.match;
+    if (match is null) return false;
+    int seek = g_specCarrySeek;
+    Spectate_Queue(match, false);
+    if (g_specQueued is match) {
+        g_specQueuedSeek = seek;
+        g_specStatus = "Preparing: replay found after restart.";
+        return true;
+    }
+    return false;
+}
+
+void Spectate_Queue(PluginGhost@ ghost, bool explicitRequest = true) {
+    if (explicitRequest) {
+        Spectate_CarryClear();
+#if TURBO
+        // A new Watch restores the configured default rather than carrying a
+        // prior pad camera choice into a fresh native instance.
+        if (g_specPadCameraSelected) {
+            g_specPadCameraSelected = false;
+            g_turboSpectateCam = S_TurboSpectateCam.Length == 0
+                || (!S_ShowExperimentalChase && TurboChase_IsMode(S_TurboSpectateCam)) ? "Cam 1" : S_TurboSpectateCam;
+        }
+#endif
+    }
 #if TURBO
     if (TurboWatchLog_Active() && ghost !is null) {
         TurboWatchLog_Step("Watch requested | map: " + CurrentMapUid() + " | instance: " + ghost.instId
             + " | finish ms: " + ghost.raceTime + " | native ghost: " + ghost.adopted + " | in race: " + ghost.inRace);
     }
 #endif
-    if (ghost is null || ghost.gaveUp) return;
+    if (!Spectate_Tracked(ghost) || CurrentMapUid().Length == 0 || CurrentMapUid() != g_trackedMapUid) {
+        Spectate_Notice("Watch: ghost is no longer on this map. Load it again.");
+        return;
+    }
+    if (!S_CameraHook) { Spectate_Notice("Watch: enable Camera hook in Spectate settings."); return; }
+    // A failed background re-add is not a permanent rejection of an explicit
+    // Watch request. Retry one known script handle, only when genuinely gone.
+    if (explicitRequest && (ghost.gaveUp || !ghost.inRace || ghost.instId == 0) && Ghosts_CanRemove(ghost)) {
+        bool retained = TimeCtl_GhostTime(ghost) >= 0 || Ghosts_HasPendingInstance(CurrentRace(), ghost.instId);
+        if (!retained && (ghost.ghost is null || CurrentRules() is null)) {
+            Spectate_Notice("Watch: replay unavailable. Load the ghost again on this map.");
+            return;
+        }
+        if (!retained) {
+            if (InGameMenuOpen()) { Spectate_Notice("Watch: resume the race before retrying this ghost."); return; }
+            if (g_specActive) Spectate_StopEx(false, false);
+            ghost.resolveFrame = 0;
+            TimeCtl_Release(ghost);
+            if (!Ghosts_PushToRace(ghost)) {
+                ghost.gaveUp = true;
+                Spectate_Notice("Watch: the game rejected the replay. Try loading it again.");
+                return;
+            }
+            // Watch is an explicit intent, but keep the current run until the
+            // player chooses the restart offer if the ghost hasn't started.
+            g_restartOffered = true;
+        }
+        ghost.inRace = true;
+        ghost.gaveUp = false;
+        ghost.failedReAdds = 0;
+    }
+    if (ghost.gaveUp) {
+        Spectate_Notice("Watch: replay was removed by the game. Use Watch again or reload the replay.");
+        return;
+    }
 #if TURBO
     if (ghost.engine && TimeCtl_GhostTime(ghost) < 0) {
         for (uint medal = 1; medal <= 3; medal++) {
@@ -108,10 +281,11 @@ void Spectate_Queue(PluginGhost@ ghost) {
     }
 #endif
     if (ghost.instId == 0) {
-        SetStatus("This ghost has no active playback. Select it from Load or the game's ghost picker.", true);
+        Spectate_Notice("Watch: no active playback. Select the ghost from Load or the game's ghost picker.");
         return;
     }
-    if (g_specActive && g_specInstId != ghost.instId) Spectate_StopEx(false);
+    if (g_specActive) Spectate_StopEx(false, false);
+    g_specStatus = "Preparing ghost playback...";
     Scrubber_Open(ghost);
     @g_specQueued = ghost;
     g_specQueuedSeek = -1;
@@ -139,7 +313,7 @@ bool Spectate_CountdownActive() {
 }
 
 bool Spectate_QueuedCanRestart() {
-    if (g_specQueued is null || !Race_RunStarted() || InGameMenuOpen() || CurrentRules() is null
+    if (g_specQueued is null || Spectate_CarryActive() || !Race_RunStarted() || InGameMenuOpen() || CurrentRules() is null
         || Spectate_CountdownActive() || CamTarget_WhyNotReady().Length > 0) return false;
     if (g_specRewindAt != 0 && Time::Now - g_specRewindAt < 1200) return false;
     if (!CamTarget_GhostHasVis(g_specQueued) || Spectate_AtFinish(g_specQueued)) return true;
@@ -152,7 +326,19 @@ bool Spectate_QueuedCanRestart() {
 
 void Spectate_RestartQueued() {
     if (!Spectate_QueuedCanRestart()) return;
-    if (Ghosts_RestartForAdds()) g_specRewindAt = Time::Now;
+    Spectate_CarryBegin(g_specQueued);
+#if MP4 || TURBO
+    // Only an explicit Restart and watch releases this plugin's own frozen
+    // countdown. The normal Freeze start function remains unchanged.
+    if (reviewRules !is null && reviewRules is CurrentRules()) CountdownReview_Clear();
+#endif
+    if (Ghosts_RestartForAdds()) {
+        g_specRewindAt = 0; // allow one safe rewind if the restarted record is still at finish
+        g_specStatus = "Preparing: restarting the run to watch.";
+    } else {
+        Spectate_CarryClear();
+        Spectate_Notice("Watch restart did not start. Resume the race and retry.");
+    }
 }
 
 void Spectate_UpdateQueue() {
@@ -160,21 +346,62 @@ void Spectate_UpdateQueue() {
     // Give Up and target changes can keep the same map and ghosts while tearing down the live run.
     // Release control before the clock and camera updates can write into the preview.
     if (g_specActive && !Race_RunStarted() && !CountdownReview_Active()) {
-        auto ghost = Ghosts_FindByInstId(g_specInstId);
+        auto ghost = g_specGhost;
         TurboWatchLog_Step("Live run ended during Watch; releasing control before the preview");
         TimeCtl_ReleaseAll();
         // The game owns the new UI sequence and camera selection. Clear only our bindings.
         Spectate_Reset();
-        if (ghost !is null && ghost.inRace && !ghost.gaveUp) Spectate_Queue(ghost);
+        if (Spectate_Tracked(ghost) && ghost.inRace && !ghost.gaveUp) Spectate_Queue(ghost, false);
         return;
     }
 #endif
+    // Native mode can rebuild or remove an instance without changing the map.
+    // Keep the actual object identity, never continue driving a stale instance.
+    if (g_specActive) {
+        auto ghost = g_specGhost;
+        if (!Spectate_Tracked(ghost) || g_specInstId != ghost.instId || ghost.gaveUp || !ghost.inRace) {
+            bool requeued = Spectate_Tracked(ghost) && ghost.inRace && !ghost.gaveUp;
+            Spectate_StopEx(false, false);
+            if (requeued) Spectate_Queue(ghost, false);
+            else Spectate_Notice("Watch ended: the ghost was removed. Select Watch to retry.");
+            return;
+        }
+#if TURBO
+        // At the finish Turbo can destroy the rendered ghost while leaving
+        // the clock record alive. Exit this stale camera state, but keep the
+        // replay selected so Watch can rewind it again.
+        bool lost = !InGameMenuOpen() && !g_scrubDragging
+            && (!CamTarget_GhostHasVis(ghost) || TurboGhostMobilId(ghost.instId) == 0);
+        if (!lost || Spectate_CountdownActive()) g_specLostAt = 0;
+        else if (g_specLostAt == 0) g_specLostAt = Time::Now;
+        else if (Time::Now - g_specLostAt >= 800) {
+            // A pad camera transition can briefly lose its rendered target.
+            // Allow one bounded fallback to Cam 1 without spawning or changing ghost identity.
+            int current = TimeCtl_EngineGhostTime(ghost);
+            if (Time::Now < g_specPadCameraRecoverUntil && current >= 0
+                && ghost.raceTime > 0 && uint(current) + 500 < ghost.raceTime
+                && Time::Now - g_specLostAt < 1800) {
+                g_turboSpectateCam = "Cam 1";
+                return;
+            }
+            Spectate_StopEx(false, false);
+            Spectate_Notice("Watch ended: ghost vehicle is no longer present. Watch again to replay.");
+            return;
+        }
+#endif
+    }
+    if (Spectate_CarryTick()) return;
     if (g_specQueued is null) return;
 #if TURBO
     TurboWatchLog_Once("Processing follow queue");
 #endif
-    if (CurrentMapUid() != g_specQueuedMap || g_scrubGhost !is g_specQueued || g_specQueued.gaveUp) {
+    if (CurrentMapUid() != g_specQueuedMap || g_scrubGhost !is g_specQueued || !Spectate_Tracked(g_specQueued) || g_specQueued.gaveUp) {
+        bool failed = g_specQueued.gaveUp || !Spectate_Tracked(g_specQueued);
+        if (failed && Spectate_CarryActive()) { Spectate_DetachQueuedForRestart(); return; }
         @g_specQueued = null;
+        g_specQueuedSeek = -1;
+        if (failed) Spectate_Notice("Watch stopped: replay no longer available. Select Watch to retry.");
+        else g_specStatus = "";
         return;
     }
     if (!g_specQueued.inRace || InGameMenuOpen() || CamTarget_WhyNotReady().Length > 0 || UiAll() is null
@@ -186,6 +413,7 @@ void Spectate_UpdateQueue() {
         g_specQueueMobilReadyAt = 0;
         TurboWatchLog_Once("Waiting for active ghost, race UI, and camera outside the pause menu");
 #endif
+        g_specStatus = Spectate_QueuedHint();
         return;
     }
 #if MP4 || TURBO
@@ -196,6 +424,7 @@ void Spectate_UpdateQueue() {
         g_specQueueMobilReadyAt = 0;
         TurboWatchLog_Once("Waiting for countdown or pending spawn");
 #endif
+        g_specStatus = "Watch: waiting for countdown or pending spawn.";
         return;
     }
 #endif
@@ -204,6 +433,7 @@ void Spectate_UpdateQueue() {
         g_specQueueMobilReadyAt = 0;
         TurboWatchLog_Once("Waiting for engine playback time");
 #endif
+        g_specStatus = "Watch: waiting for ghost playback. Restart the run if needed.";
         return;
     }
 #if TURBO
@@ -215,7 +445,7 @@ void Spectate_UpdateQueue() {
     // The campaign pause menu is not always reported to the script API.
     // Wait for a race tick before switching to the ghost camera.
     uint raceTime = RaceNow();
-    if (raceTime == g_specQueueRaceTime) return;
+    if (raceTime == g_specQueueRaceTime) { g_specStatus = "Watch: waiting for the race clock to advance."; return; }
     // A stalled game clock can outlast the wall-clock settle period.
     if (raceTime < g_specQueueRaceTime || Time::Now - g_specQueueLastTickAt >= TurboWatchVehicleSettleMs)
         g_specQueueMobilReadyAt = 0;
@@ -242,7 +472,7 @@ void Spectate_UpdateQueue() {
                 + " | record: " + Text::FormatPointer(slot.rec) + " | mobil: " + mobil + " | start: " + playerStart);
         return;
     }
-    if (Time::Now < g_specQueueMobilReadyAt) return;
+    if (Time::Now < g_specQueueMobilReadyAt) { g_specStatus = "Watch: waiting for ghost vehicle."; return; }
 #endif
     if (Spectate_AtFinish(g_specQueued)) {
 #if TURBO
@@ -253,12 +483,15 @@ void Spectate_UpdateQueue() {
         if (g_specRewindAt == 0 && TimeCtl_Seek(g_specQueued, 0)) {
             g_specRewindAt = Time::Now;
             TimeCtl_SetPaused(g_specQueued, false);
+            g_specStatus = "Watch: rewinding the finished ghost.";
+        } else if (g_specRewindAt == 0 || Time::Now - g_specRewindAt >= 1200) {
+            g_specStatus = "Watch: finished ghost needs a restart. Select Restart and watch.";
         }
         return;
     }
-    if (!CamTarget_GhostHasVis(g_specQueued)) return;
+    if (!CamTarget_GhostHasVis(g_specQueued)) { g_specStatus = "Watch: ghost vehicle is not ready. Restart and watch if available."; return; }
 #if TURBO
-    if (mobil == 0) return;
+    if (mobil == 0) { g_specStatus = "Watch: no vehicle in scene. Restart and watch."; return; }
     // A title-owned ghost can be anywhere in the lap when Watch is clicked.
     // Start it from the first frame before attaching a new camera, unless
     // the viewer already placed the ghost at a specific playback position.
@@ -273,7 +506,7 @@ void Spectate_UpdateQueue() {
     }
     TurboWatchLog_Step("Vehicle ready | mobil ID: " + mobil);
 #endif
-    Spectate_Attach(g_specQueued.instId);
+    if (!Spectate_Attach(g_specQueued.instId)) g_specStatus = "Watch: camera not ready; retry or restart and watch.";
 }
 
 string Spectate_QueuedHint() {
@@ -310,8 +543,7 @@ bool Spectate_Start(uint instId) {
     if (instId == 0) return false;
 #if TURBO
     auto ghost = Ghosts_FindByInstId(instId);
-    if (ghost is null || ghost.gaveUp) return false;
-    if (g_specActive && g_specInstId == instId) return true;
+    if (ghost is null) { Spectate_Notice("Watch: replay is no longer available."); return false; }
     Spectate_Queue(ghost);
     return g_specQueued is ghost;
 #else
@@ -326,6 +558,7 @@ bool Spectate_Attach(uint instId) {
     TurboWatchLog_Step("Spectate start | instance: " + instId + " | camera: " + g_turboSpectateCam);
 #endif
     auto pg = Ghosts_FindByInstId(instId);
+    if (pg is null) { Spectate_Notice("Watch: replay instance disappeared."); return false; }
     if (S_CameraHook && pg !is null && pg.inRace && !Race_RunStarted() && !CamTarget_GhostHasVis(pg)) {
         Spectate_Queue(pg);
         return false;
@@ -347,6 +580,8 @@ bool Spectate_Attach(uint instId) {
         return false;
     }
 
+    // Verify the camera target before altering UI or saving ownership.
+    if (!CamTarget_Set(instId)) { CamTarget_Clear(); Spectate_Notice("Watch: no available ghost camera target."); return false; }
     if (!g_specSaved) {
 #if !TURBO
         g_specPrevTarget = ui.SpectatorForcedTarget.Value;
@@ -378,13 +613,17 @@ bool Spectate_Attach(uint instId) {
 
     // Classic race, and all of Turbo: the UI config target is ignored by (or absent from) the camera, so the
     // camera override is what actually aims it.
-    CamTarget_Set(instId);
+    // Camera target was validated before the UI changes above.
 #if TURBO
     TurboWatchLog_Step("Camera target requested");
 #endif
 
     g_specActive = true;
     g_specInstId = instId;
+    @g_specGhost = pg;
+    g_specLostAt = 0;
+    g_specStatus = "";
+    Spectate_CarryClear();
 #if TURBO
     g_specAttachedAt = Time::Now;
 #endif
@@ -523,15 +762,23 @@ void Spectate_StopEx(bool respawn, bool async = true) {
 void Spectate_StopForUnload() { Spectate_StopEx(false, false); }
 
 // Forget the saved state without writing to the game (map change / plugin unload paths).
-void Spectate_Reset() {
+void Spectate_Reset(bool preserveCarry = false) {
+#if MP4 || TURBO
+    ReplayMouse_Release();
+#endif
     CamTarget_Clear();
     @g_specQueued = null;
     g_specRewindAt = 0;
 #if TURBO
     g_specPrevTurboCamSaved = false;
+    g_specPadCameraRecoverUntil = 0;
 #endif
     g_specActive = false;
     g_specInstId = 0;
+    @g_specGhost = null;
+    g_specLostAt = 0;
+    if (!preserveCarry) { g_specStatus = ""; Spectate_CarryClear(); }
+    g_specQueuedSeek = -1;
     g_specSaved = false;
 }
 
@@ -571,6 +818,9 @@ string Spectate_TurboCamLabel() {
 #endif
 
 void Spectate_ForgetGhost(uint instId) {
-    if (g_specActive && g_specInstId == instId) Spectate_Stop();
+    if (g_specActive && g_specInstId == instId) {
+        Spectate_StopEx(false, false);
+        Spectate_Notice("Watch ended: the ghost was removed. Select Watch to retry.");
+    }
 }
 

@@ -155,7 +155,7 @@ void FetchLeaderboardRecordedInputs(PluginGhost@ ghost, const string &in url, co
     }
     if (CurrentMapUid() != uid || !Ghosts_CanRemove(ghost)) return;
     if (request.ResponseCode() != 200 || !ReplayDownloadWithinLimit(request, 33554432)) {
-        trace("slopReplay++: replay download unavailable (HTTP " + request.ResponseCode() + ")");
+        ReplayTrace("slopReplay++: replay download unavailable (HTTP " + request.ResponseCode() + ")");
         return;
     }
     try {
@@ -214,7 +214,7 @@ void RecordedInputs_ReadStandalone() {
             @run = ReplayGbx_ReadRun(body, ghost.raceTime, null, path, mapUid);
         }
         if (run !is null && CurrentMapUid() == mapUid && ghost.standaloneInputSource == path) {
-            trace("Decoded recorded controls from GBX | finish ms " + ghost.raceTime + " | events " + run["inputs"].Length);
+            ReplayTrace("Decoded recorded controls from GBX | finish ms " + ghost.raceTime + " | events " + run["inputs"].Length);
             @ghost.standaloneInputRun = run;
             RecordedInputs_Remember(ghost);
             recordedInputRevision++;

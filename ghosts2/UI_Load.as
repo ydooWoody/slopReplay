@@ -230,7 +230,7 @@ void DrawLeaderboardActions(LbEntry@ entry, uint row, bool canLoad) {
     UI::BeginDisabled(!canLoad || (ghost is null && (g_busy || g_lbBusy || entry.url.Length == 0)));
     if (UI::Button((watching ? Icons::EyeSlash : queued ? Icons::Times : Icons::Eye) + "##watch")) {
         if (watching) Spectate_Stop();
-        else if (queued) @g_specQueued = null;
+        else if (queued) Spectate_CancelQueued();
         else if (ghost !is null) Spectate_Queue(ghost);
         else Lb_Load(entry.rank, true);
     }
